@@ -1,21 +1,41 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 const script = fileURLToPath(new URL("./fork-deleted.mjs", import.meta.url));
 
+// Stands in for `npm install --package-lock-only`: the lockfile it writes names the lockfile it started from, the
+// root package.json version and its own arguments. With FAKE_NPM_FAILS it fails after writing half a lockfile.
+const fakeNpm = `import { readFileSync, writeFileSync } from "node:fs";
+const lock = JSON.parse(readFileSync("package-lock.json", "utf8"));
+if (process.env.FAKE_NPM_FAILS) {
+	writeFileSync("package-lock.json", "half written");
+	console.error("npm error network request failed");
+	process.exit(1);
+}
+const { version } = JSON.parse(readFileSync("package.json", "utf8"));
+writeFileSync("package-lock.json", JSON.stringify({ from: lock.from, version, args: process.argv.slice(2).join(" ") }));
+`;
+const regenerated = (from, version) => JSON.stringify({ from, version, args: "install --package-lock-only --ignore-scripts" });
+
 /** Creates a git repository holding `files` in one commit and returns helpers to change it and run the script. */
 async function setup(t, files) {
 	const dir = await mkdtemp(join(tmpdir(), "pi-fork-deleted-"));
 	t.after(() => rm(dir, { recursive: true, force: true }));
+	// `npm` on PATH is the stand-in, so no test reaches the registry.
+	const bin = await mkdtemp(join(tmpdir(), "pi-fork-deleted-bin-"));
+	t.after(() => rm(bin, { recursive: true, force: true }));
+	await writeFile(join(bin, "npm.mjs"), fakeNpm);
+	await writeFile(join(bin, "npm"), `#!/bin/sh\nexec "${process.execPath}" "${join(bin, "npm.mjs")}" "$@"\n`, { mode: 0o755 });
 	// The user's global config (hooks, signing) must not reach the throwaway repository.
 	const env = {
 		...process.env,
 		HOME: dir,
+		PATH: `${bin}${delimiter}${process.env.PATH}`,
 		GIT_CONFIG_GLOBAL: "/dev/null",
 		GIT_CONFIG_NOSYSTEM: "1",
 		GIT_AUTHOR_NAME: "Test",
@@ -24,18 +44,39 @@ async function setup(t, files) {
 		GIT_COMMITTER_EMAIL: "test@example.com",
 	};
 	const git = (...args) => execFileSync("git", args, { cwd: dir, env, encoding: "utf8" }).trim();
+	// A `null` content deletes the file.
 	const write = async (entries) => {
 		for (const [path, content] of Object.entries(entries)) {
-			await mkdir(dirname(join(dir, path)), { recursive: true });
-			await writeFile(join(dir, path), content);
+			if (content === null) {
+				await rm(join(dir, path));
+			} else {
+				await mkdir(dirname(join(dir, path)), { recursive: true });
+				await writeFile(join(dir, path), content);
+			}
 		}
 		git("add", "--", ...Object.keys(entries));
 	};
+	const read = (path) => readFile(join(dir, path), "utf8");
 	git("init", "--quiet", "-b", "main");
 	await write(files);
 	git("commit", "--quiet", "-m", "initial");
-	const run = (command) => spawnSync(process.execPath, [script, command], { cwd: dir, env, encoding: "utf8" });
-	return { git, write, run };
+	const run = (command, extra = {}) =>
+		spawnSync(process.execPath, [script, command], { cwd: dir, env: { ...env, ...extra }, encoding: "utf8" });
+	return { env, git, write, read, run };
+}
+
+/** Like `setup`, then leaves `git merge --no-commit upstream` in progress on `main`, where each side changed `base`. */
+async function merging(t, base, upstream, fork) {
+	const repo = await setup(t, base);
+	repo.git("switch", "--quiet", "-c", "upstream");
+	await repo.write(upstream);
+	repo.git("commit", "--quiet", "-m", "upstream change");
+	repo.git("switch", "--quiet", "main");
+	await repo.write(fork);
+	repo.git("commit", "--quiet", "-m", "fork change");
+	// Exit status 1 with conflicts.
+	spawnSync("git", ["merge", "--no-commit", "--no-ff", "upstream"], { cwd: repo.git("rev-parse", "--show-toplevel"), env: repo.env });
+	return repo;
 }
 
 test("check passes when no tracked file matches and lists every match otherwise", async (t) => {
@@ -89,10 +130,16 @@ test("resolve removes modify/delete conflicts and new upstream files of deleted 
 	const { git, write, run } = await setup(t, {
 		"fork-deleted.txt": "packages/gone\n",
 		"packages/gone/index.ts": "one\n",
+		"packages/gone/CHANGELOG.md": "one\n",
 		"packages/kept/index.ts": "one\n",
 	});
 	git("switch", "--quiet", "-c", "upstream");
-	await write({ "packages/gone/index.ts": "two\n", "packages/gone/new.ts": "new\n", "packages/kept/index.ts": "two\n" });
+	await write({
+		"packages/gone/index.ts": "two\n",
+		"packages/gone/CHANGELOG.md": "two\n",
+		"packages/gone/new.ts": "new\n",
+		"packages/kept/index.ts": "two\n",
+	});
 	git("commit", "--quiet", "-m", "upstream change");
 	git("switch", "--quiet", "main");
 	git("rm", "--quiet", "-r", "packages/gone");
@@ -104,10 +151,216 @@ test("resolve removes modify/delete conflicts and new upstream files of deleted 
 
 	const resolved = run("resolve");
 	assert.equal(resolved.status, 0, resolved.stderr);
-	assert.match(resolved.stdout, /Removed 2 fork-deleted file\(s\)/);
+	assert.match(resolved.stdout, /Removed 3 fork-deleted file\(s\)/);
 	assert.equal(git("ls-files", "--unmerged"), "");
 	assert.equal(git("ls-files", "packages"), "packages/kept/index.ts");
 	assert.equal(run("check").status, 0);
 	git("commit", "--quiet", "--no-edit");
 	assert.equal(git("status", "--porcelain"), "");
+});
+
+test("resolve takes upstream's side of a packages/*/CHANGELOG.md both sides changed", async (t) => {
+	const { git, read, run } = await merging(
+		t,
+		{
+			"CHANGELOG.md": "base\n",
+			"packages/both/CHANGELOG.md": "base\n",
+			"packages/clean/CHANGELOG.md": "base\n",
+			"packages/dropped/CHANGELOG.md": "base\n",
+		},
+		{
+			"CHANGELOG.md": "upstream\n",
+			"packages/both/CHANGELOG.md": "upstream\n",
+			"packages/added/CHANGELOG.md": "upstream\n",
+			"packages/clean/CHANGELOG.md": "upstream\n",
+			"packages/dropped/CHANGELOG.md": null,
+		},
+		{
+			"CHANGELOG.md": "fork\n",
+			"packages/both/CHANGELOG.md": "fork\n",
+			"packages/added/CHANGELOG.md": "fork\n",
+			"packages/dropped/CHANGELOG.md": "fork\n",
+		},
+	);
+	assert.match(git("status", "--porcelain"), /^UU packages\/both\/CHANGELOG\.md$/m);
+	assert.match(git("status", "--porcelain"), /^AA packages\/added\/CHANGELOG\.md$/m);
+
+	const resolved = run("resolve");
+	assert.equal(resolved.status, 0, resolved.stderr);
+	assert.match(resolved.stdout, /packages\/added\/CHANGELOG\.md\n {2}packages\/both\/CHANGELOG\.md/);
+	assert.equal(await read("packages/both/CHANGELOG.md"), "upstream\n");
+	assert.equal(await read("packages/added/CHANGELOG.md"), "upstream\n");
+	assert.equal(git("diff", "--cached", "--name-only", "upstream", "--", "packages/both", "packages/added", "packages/clean"), "");
+	// A CHANGELOG outside packages/* and one that upstream deleted stay for whoever resolves the merge.
+	assert.equal(git("diff", "--name-only", "--diff-filter=U"), "CHANGELOG.md\npackages/dropped/CHANGELOG.md");
+});
+
+test("resolve regenerates a conflicted package-lock.json from the fork's side", async (t) => {
+	const { git, read, run } = await merging(
+		t,
+		{ "package.json": '{"version":"1"}\n', "package-lock.json": '{"from":"base"}\n' },
+		{ "package.json": '{"version":"2"}\n', "package-lock.json": '{"from":"upstream"}\n' },
+		{ "package-lock.json": '{"from":"fork"}\n' },
+	);
+	assert.equal(git("status", "--porcelain"), "UU package-lock.json\nM  package.json");
+
+	const resolved = run("resolve");
+	assert.equal(resolved.status, 0, resolved.stderr);
+	assert.match(resolved.stdout, /PI_ALLOW_LOCKFILE_CHANGE=1/);
+	assert.equal(await read("package-lock.json"), regenerated("fork", "2"));
+	assert.equal(git("status", "--porcelain"), "M  package-lock.json\nM  package.json");
+
+	const again = run("resolve");
+	assert.equal(again.status, 0, again.stderr);
+	assert.equal(again.stdout, "Nothing to resolve.\n");
+	assert.equal(git("status", "--porcelain"), "M  package-lock.json\nM  package.json");
+});
+
+test("resolve leaves the lockfile unmerged while a package.json is unmerged and regenerates it on the next run", async (t) => {
+	const { git, write, read, run } = await merging(
+		t,
+		{
+			"package.json": '{"version":"1"}\n',
+			"package-lock.json": '{"from":"base"}\n',
+			"packages/kept/package.json": '{"version":"1"}\n',
+			"apps/web/package.json": '{"version":"1"}\n',
+		},
+		{
+			"package.json": '{"version":"2"}\n',
+			"package-lock.json": '{"from":"upstream"}\n',
+			"packages/kept/package.json": '{"version":"2"}\n',
+			"apps/web/package.json": '{"version":"2"}\n',
+		},
+		{
+			"package.json": '{"version":"1-fork"}\n',
+			"package-lock.json": '{"from":"fork"}\n',
+			"packages/kept/package.json": '{"version":"1-fork"}\n',
+			"apps/web/package.json": '{"version":"1-fork"}\n',
+		},
+	);
+
+	const deferred = run("resolve");
+	assert.equal(deferred.status, 0, deferred.stderr);
+	assert.match(deferred.stdout, /\n {2}apps\/web\/package\.json\n {2}package\.json\n {2}packages\/kept\/package\.json\n/);
+	assert.match(deferred.stdout, /fork-deleted\.mjs resolve again/);
+	assert.match(git("status", "--porcelain"), /^UU package-lock\.json$/m);
+	assert.match(await read("package-lock.json"), /^<<<<<<< /);
+
+	await write({ "package.json": '{"version":"3"}\n', "apps/web/package.json": '{"version":"3"}\n' });
+	assert.match(run("resolve").stdout, /\n {2}packages\/kept\/package\.json\n/);
+	assert.match(git("status", "--porcelain"), /^UU package-lock\.json$/m);
+
+	await write({ "packages/kept/package.json": '{"version":"3"}\n' });
+	const resolved = run("resolve");
+	assert.equal(resolved.status, 0, resolved.stderr);
+	assert.equal(await read("package-lock.json"), regenerated("fork", "3"));
+	assert.equal(git("ls-files", "--unmerged"), "");
+	assert.match(git("status", "--porcelain"), /^M {2}package-lock\.json$/m);
+});
+
+test("resolve fails and leaves the lockfile unmerged when npm fails", async (t) => {
+	const { git, read, run } = await merging(
+		t,
+		{ "package.json": '{"version":"1"}\n', "package-lock.json": '{"from":"base"}\n', "packages/kept/CHANGELOG.md": "base\n" },
+		{ "package.json": '{"version":"2"}\n', "package-lock.json": '{"from":"upstream"}\n', "packages/kept/CHANGELOG.md": "upstream\n" },
+		{ "package-lock.json": '{"from":"fork"}\n', "packages/kept/CHANGELOG.md": "fork\n" },
+	);
+	const conflict = /^<<<<<<< .+\n\{"from":"fork"\}\n=======\n\{"from":"upstream"\}\n>>>>>>> .+\n$/;
+	assert.match(await read("package-lock.json"), conflict);
+
+	const failed = run("resolve", { FAKE_NPM_FAILS: "1" });
+	assert.equal(failed.status, 1);
+	assert.match(failed.stderr, /npm error network request failed/);
+	assert.match(failed.stderr, /fork-deleted\.mjs resolve again/);
+	// The conflict is back in place of npm's half-written file, and what resolved before npm ran stays staged.
+	assert.equal(git("status", "--porcelain"), "UU package-lock.json\nM  package.json\nM  packages/kept/CHANGELOG.md");
+	assert.match(await read("package-lock.json"), conflict);
+	assert.equal(await read("packages/kept/CHANGELOG.md"), "upstream\n");
+
+	const resolved = run("resolve");
+	assert.equal(resolved.status, 0, resolved.stderr);
+	assert.equal(await read("package-lock.json"), regenerated("fork", "2"));
+	assert.equal(git("ls-files", "--unmerged"), "");
+});
+
+test("resolve refreshes a cleanly merged lockfile when the merge changed a package.json", async (t) => {
+	const { git, read, run } = await merging(
+		t,
+		{ "package.json": '{"version":"1"}\n', "package-lock.json": '{"from":"base"}\n', "packages/kept/package.json": '{"version":"1"}\n' },
+		{ "packages/kept/package.json": '{"version":"2"}\n' },
+		{ "package-lock.json": '{"from":"fork"}\n' },
+	);
+	assert.equal(git("status", "--porcelain"), "M  packages/kept/package.json");
+
+	const failed = run("resolve", { FAKE_NPM_FAILS: "1" });
+	assert.equal(failed.status, 1);
+	assert.match(failed.stderr, /npm error network request failed/);
+	assert.equal(await read("package-lock.json"), '{"from":"fork"}\n');
+	assert.equal(git("status", "--porcelain"), "M  packages/kept/package.json");
+
+	const resolved = run("resolve");
+	assert.equal(resolved.status, 0, resolved.stderr);
+	assert.equal(await read("package-lock.json"), regenerated("fork", "1"));
+	assert.equal(git("status", "--porcelain"), "M  package-lock.json\nM  packages/kept/package.json");
+	assert.equal(run("resolve").stdout, "Nothing to resolve.\n");
+});
+
+test("resolve leaves the lockfile while a workspace pins another version of a workspace package than it has", async (t) => {
+	const web = (pin) =>
+		`{"name":"web","version":"5.0.0","dependencies":{"@pi/kept":"${pin}","left-pad":"1.3.0","local":"file:../local"}}\n`;
+	const { git, write, read, run } = await merging(
+		t,
+		{
+			"package.json": '{"version":"1"}\n',
+			"package-lock.json": '{"from":"base"}\n',
+			"packages/kept/package.json": '{"name":"@pi/kept","version":"1.0.0"}\n',
+			"apps/web/package.json": web("1.0.0"),
+		},
+		{ "package-lock.json": '{"from":"upstream"}\n', "packages/kept/package.json": '{"name":"@pi/kept","version":"2.0.0"}\n' },
+		{ "package-lock.json": '{"from":"fork"}\n' },
+	);
+	assert.equal(git("status", "--porcelain"), "UU package-lock.json\nM  packages/kept/package.json");
+
+	const deferred = run("resolve");
+	assert.equal(deferred.status, 0, deferred.stderr);
+	assert.match(deferred.stdout, /\n {2}apps\/web\/package\.json: @pi\/kept 1\.0\.0, the workspace is 2\.0\.0\n$/);
+	assert.match(deferred.stdout, /fork-deleted\.mjs resolve again/);
+	assert.equal(git("status", "--porcelain"), "UU package-lock.json\nM  packages/kept/package.json");
+	assert.match(await read("package-lock.json"), /^<<<<<<< /);
+
+	await write({ "apps/web/package.json": web("2.0.0") });
+	const resolved = run("resolve");
+	assert.equal(resolved.status, 0, resolved.stderr);
+	assert.equal(await read("package-lock.json"), regenerated("fork", "1"));
+	assert.equal(git("ls-files", "--unmerged"), "");
+});
+
+test("resolve does nothing outside a merge and in a merge that leaves it nothing", async (t) => {
+	const files = {
+		"fork-deleted.txt": "packages/gone\n",
+		"package.json": '{"version":"1"}\n',
+		"package-lock.json": '{"from":"base"}\n',
+		"packages/kept/CHANGELOG.md": "base\n",
+		"packages/kept/index.ts": "base\n",
+	};
+	const outside = await setup(t, files);
+	const idle = outside.run("resolve");
+	assert.equal(idle.status, 0, idle.stderr);
+	assert.equal(idle.stdout, "Nothing to resolve.\n");
+	assert.equal(outside.git("status", "--porcelain"), "");
+
+	// Upstream's lockfile and CHANGELOG merge cleanly, a conflict elsewhere is not the script's, and no package.json changed.
+	const { git, read, run } = await merging(
+		t,
+		files,
+		{ "package-lock.json": '{"from":"upstream"}\n', "packages/kept/CHANGELOG.md": "upstream\n", "packages/kept/index.ts": "upstream\n" },
+		{ "packages/kept/index.ts": "fork\n" },
+	);
+	const status = git("status", "--porcelain");
+	assert.match(status, /^UU packages\/kept\/index\.ts$/m);
+	const merged = run("resolve");
+	assert.equal(merged.status, 0, merged.stderr);
+	assert.equal(merged.stdout, "Nothing to resolve.\n");
+	assert.equal(git("status", "--porcelain"), status);
+	assert.equal(await read("package-lock.json"), '{"from":"upstream"}\n');
 });

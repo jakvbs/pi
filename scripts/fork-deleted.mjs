@@ -2,7 +2,8 @@
 // Keeps the upstream paths the fork deleted deleted: `check` fails while one is tracked, `resolve` removes them after
 // a merge of upstream/main. The patterns come from fork-deleted.txt (paths of upstream/main) and from the `exclude`
 // keys of every extensions/*/UPSTREAM and apps/*/UPSTREAM (paths of that tree, which extensions/upstream.mjs drops
-// on import).
+// on import). During a merge `resolve` also settles the two conflicts that need no judgement: a
+// packages/*/CHANGELOG.md takes upstream's side, and the root package-lock.json is regenerated.
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -10,7 +11,14 @@ import { join } from "node:path";
 
 const usage = `Usage:
   node scripts/fork-deleted.mjs check     fail when a tracked file matches a fork-deleted pattern
-  node scripts/fork-deleted.mjs resolve   git rm every file that matches one (run after git merge --no-commit upstream/main)`;
+  node scripts/fork-deleted.mjs resolve   after git merge --no-commit upstream/main: git rm every file that matches one,
+                                          take upstream's side of each conflicted packages/*/CHANGELOG.md and
+                                          regenerate package-lock.json once every package.json is merged`;
+
+const lockfile = "package-lock.json";
+// The files npm builds the root lockfile from: the root package.json and one per workspace (`workspaces` there).
+const manifests = ["package.json", ":(glob)packages/*/package.json", ":(glob)apps/*/package.json"];
+const rerun = "node scripts/fork-deleted.mjs resolve";
 
 const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
 const command = process.argv[2];
@@ -18,7 +26,7 @@ const command = process.argv[2];
 if (command === "check") {
 	const files = matchingFiles();
 	if (files.length > 0) {
-		console.error(`These tracked files match a fork-deleted pattern:\n${files.map((file) => `  ${file}`).join("\n")}`);
+		console.error(`These tracked files match a fork-deleted pattern:\n${list(files)}`);
 		console.error(
 			"The fork deleted them from upstream: git rm them (node scripts/fork-deleted.mjs resolve), or drop the pattern from fork-deleted.txt or the UPSTREAM exclude key that lists it.",
 		);
@@ -32,11 +40,109 @@ if (command === "check") {
 			cwd: root,
 			input: files.join("\0"),
 		});
-		console.log(`Removed ${files.length} fork-deleted file(s):\n${files.map((file) => `  ${file}`).join("\n")}`);
+		console.log(`Removed ${files.length} fork-deleted file(s):\n${list(files)}`);
 	}
+	// Only a merge has an incoming side (MERGE_HEAD) and merged package.json files.
+	const merging = spawnSync("git", ["rev-parse", "--quiet", "--verify", "MERGE_HEAD"], { cwd: root }).status === 0;
+	// The fork writes no CHANGELOG entries, so where both sides have the file upstream's is the whole answer. A side that
+	// deleted it (`DU`, `UD`) decided about the package: that stays unmerged.
+	const changelogs = merging
+		? execFileSync("git", ["status", "--porcelain", "-z", "--untracked-files=no", "--", ":(glob)packages/*/CHANGELOG.md"], {
+				cwd: root,
+				encoding: "utf8",
+			})
+				.split("\0")
+				.filter((entry) => entry.startsWith("UU ") || entry.startsWith("AA "))
+				.map((entry) => entry.slice(3))
+		: [];
+	if (changelogs.length > 0) {
+		execFileSync("git", ["--literal-pathspecs", "checkout", "--quiet", "MERGE_HEAD", "--", ...changelogs], { cwd: root });
+		console.log(`Took upstream's side of ${changelogs.length} CHANGELOG(s):\n${list(changelogs)}`);
+	}
+	const lockfileSettled = merging && settleLockfile();
+	if (files.length === 0 && changelogs.length === 0 && !lockfileSettled) console.log("Nothing to resolve.");
 } else {
 	console.error(usage);
 	process.exit(1);
+}
+
+/**
+ * Makes the root lockfile of a merge the one npm builds from the merged package.json files, and stages it. Returns
+ * whether there was anything to report.
+ */
+function settleLockfile() {
+	const conflicted = unmerged([lockfile]).length > 0;
+	// A lockfile that merged cleanly can still disagree with the merged package.json files, so it is refreshed too when
+	// the merge changed one of them.
+	if (!conflicted && spawnSync("git", ["diff", "--cached", "--quiet", "HEAD", "--", ...manifests], { cwd: root }).status === 0) {
+		return false;
+	}
+	const pending = unmerged(manifests);
+	if (pending.length > 0) {
+		console.log(`${lockfile} is not regenerated while a package.json is unmerged. Resolve these, then run ${rerun} again:`);
+		console.log(list(pending));
+		return true;
+	}
+	const stale = stalePins();
+	if (stale.length > 0) {
+		// npm would install such a package from the registry instead of linking the workspace.
+		console.log(`${lockfile} is not regenerated while a workspace pins another version of a workspace package than it has.`);
+		console.log(`Change these pins, then run ${rerun} again:`);
+		console.log(list(stale.map(({ file, name, pin, version }) => `${file}: ${name} ${pin}, the workspace is ${version}`)));
+		return true;
+	}
+	// The fork's side is the base: it holds apps/web and its dependencies, which upstream's lockfile lacks. From there
+	// npm changes only what the merged package.json files require; from upstream's side it would resolve all of those
+	// versions anew.
+	if (conflicted) execFileSync("git", ["checkout", "--quiet", "--ours", "--", lockfile], { cwd: root });
+	const npm = spawnSync("npm", ["install", "--package-lock-only", "--ignore-scripts"], {
+		cwd: root,
+		// stdout is only the audit and funding summary.
+		stdio: ["ignore", "ignore", "inherit"],
+	});
+	if (npm.status !== 0) {
+		// Back to what the merge left (the conflict, or the merged file), so nothing npm wrote before it failed stays.
+		execFileSync("git", ["checkout", "--quiet", "--merge", "--", lockfile], { cwd: root });
+		console.error(`npm install failed: ${lockfile} is ${conflicted ? "still unmerged" : "as the merge left it"}.`);
+		console.error(`Fix the cause, then run ${rerun} again.`);
+		process.exit(1);
+	}
+	if (!conflicted && spawnSync("git", ["diff", "--quiet", "--", lockfile], { cwd: root }).status === 0) return false;
+	execFileSync("git", ["add", "--", lockfile], { cwd: root });
+	console.log(`${conflicted ? `Regenerated ${lockfile} from the fork's side` : `Refreshed the merged ${lockfile}`} with npm install.`);
+	console.log("The merge commit needs PI_ALLOW_LOCKFILE_CHANGE=1.");
+	return true;
+}
+
+/**
+ * Dependencies of a workspace on a workspace package that are pinned to another version than that package has, as
+ * happens to a workspace only the fork has (apps/web) when upstream releases.
+ */
+function stalePins() {
+	const workspaces = execFileSync("git", ["ls-files", "-z", "--", ...manifests], { cwd: root, encoding: "utf8" })
+		.split("\0")
+		.filter(Boolean)
+		.map((file) => ({ file, manifest: JSON.parse(readFileSync(join(root, file), "utf8")) }));
+	const versions = new Map(workspaces.map(({ manifest }) => [manifest.name, manifest.version]));
+	return workspaces.flatMap(({ file, manifest }) =>
+		["dependencies", "devDependencies", "optionalDependencies"].flatMap((section) =>
+			Object.entries(manifest[section] ?? {})
+				// A pin is an exact version; `file:` and other specifiers that are not versions stay as they are.
+				.filter(([name, pin]) => versions.has(name) && /^\d/.test(pin) && pin !== versions.get(name))
+				.map(([name, pin]) => ({ file, name, pin, version: versions.get(name) })),
+		),
+	);
+}
+
+/** One indented line per entry. */
+function list(lines) {
+	return lines.map((line) => `  ${line}`).join("\n");
+}
+
+/** Unmerged files among `specs`, each once. */
+function unmerged(specs) {
+	const output = execFileSync("git", ["diff", "--name-only", "--diff-filter=U", "-z", "--", ...specs], { cwd: root, encoding: "utf8" });
+	return output.split("\0").filter(Boolean);
 }
 
 /** Tracked files (also unmerged ones) that a pattern matches, each once. */

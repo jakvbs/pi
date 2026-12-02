@@ -86,8 +86,11 @@ This checkout is the `jakvbs/pi` fork; its `main` on `origin` is the source of t
 Upstream changes arrive through an occasional merge into a run branch based on `main`:
 
 1. `git fetch upstream && git merge --no-commit upstream/main`.
-2. `node scripts/fork-deleted.mjs resolve`: `git rm`s what the merge brought back of the upstream paths the fork deleted (patterns in `fork-deleted.txt`), both modify/delete conflicts and new upstream files.
-3. Resolve the remaining conflicts, run `npm run check` (`check:fork-deleted` fails while a deleted path is tracked) and the tests, commit, and deliver (section Delivery).
+2. `node scripts/fork-deleted.mjs resolve` settles what needs no judgement:
+   - `git rm`s what the merge brought back of the upstream paths the fork deleted (patterns in `fork-deleted.txt`), both modify/delete conflicts and new upstream files.
+   - Takes upstream's side of each `packages/*/CHANGELOG.md` that both sides changed.
+   - Regenerates a conflicted root `package-lock.json` from the fork's side with `npm install --package-lock-only --ignore-scripts`, and refreshes a cleanly merged one when the merge changed a `package.json`. It leaves the lockfile as the merge left it and lists what to fix while a `package.json` is unmerged or a workspace (`apps/web`) pins a workspace package to another version than that package now has.
+3. Resolve the remaining conflicts, `package.json` files first, and run `resolve` again if it left the lockfile. Run `npm run check` (`check:fork-deleted` fails while a deleted path is tracked) and the tests, commit with `PI_ALLOW_LOCKFILE_CHANGE=1` when the lockfile changed, and deliver (section Delivery).
 
 To delete an upstream path, delete it and add its pattern to `fork-deleted.txt` in the same commit. For apps/web and the imported extensions, add an `exclude` key to their `UPSTREAM` instead (`extensions/README.md`).
 
@@ -127,7 +130,7 @@ For testing pi's interactive mode, load and follow [.pi/skills/interactive-testi
 
 ## Changelog
 
-The fork writes no CHANGELOG entries: `packages/*/CHANGELOG.md` belong to upstream, and fork edits to them conflict at every upstream merge. Describe fork changes in commit messages.
+The fork writes no CHANGELOG entries: `packages/*/CHANGELOG.md` belong to upstream, and a fork edit that conflicts at an upstream merge is dropped there (section Fork). Describe fork changes in commit messages.
 
 ## User Override
 
