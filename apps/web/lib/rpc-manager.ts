@@ -10,7 +10,6 @@ import { EXTENSION_REPORTED_CODE } from "./agent-client";
 import { cwdMissingError } from "./missing-cwd";
 import { invalidateModelsCache } from "./models-cache";
 import { invalidateModelRuntimeWithExtensions } from "./model-runtime";
-import { llamaCppExtension } from "./pi-sdk-internals";
 import { resolveVisibleModels, selectInitialModelScope } from "./model-scope";
 import { findDeferredModel, findDeferredStartupModel, rememberProviderModels } from "./deferred-provider-models";
 import { isBlockingExtensionUiRequest } from "./extension-ui-queue";
@@ -3775,10 +3774,7 @@ export async function startRpcSession(
       exactSystemPrompt: subagentResources.exactSystemPrompt
         ?? (chatOnly ? subagentResources.appendSystemPrompt[0] ?? "" : undefined),
     }) : undefined;
-    const subagentExtensionFactories = [
-      llamaCppExtension,
-      ...(skillsBinding?.loaderOptions.extensionFactories ?? []),
-    ];
+    const subagentExtensionFactories = skillsBinding?.loaderOptions.extensionFactories ?? [];
     // The memory panel and the web plugin host (ADR 0008) subscribe before the extensions load:
     // they publish from session_start on, and register their cards as they load.
     const eventBus = createEventBus();
@@ -3808,7 +3804,6 @@ export async function startRpcSession(
           ? { ...CHAT_ONLY_RESOURCE_LOADER_OPTIONS, extensionFactories: [exactSystemPromptExtension] }
         : {
             extensionFactories: [
-              llamaCppExtension,
               createProjectCommandBashExtension({
                 cwd: sessionCwd,
                 settings: settingsManager,

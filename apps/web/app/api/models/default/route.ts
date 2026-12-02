@@ -12,7 +12,6 @@ import { resolveVisibleModels } from "@/lib/model-scope";
 import { withDeferredProviderModels } from "@/lib/deferred-provider-models";
 import { invalidateModelsCache } from "@/lib/models-cache";
 import { projectTrustReloadOptions } from "@/lib/project-trust";
-import { llamaCppExtension } from "@/lib/pi-sdk-internals";
 import { isThinkingLevel } from "@/lib/thinking-levels";
 import { errorMessage } from "@/lib/errors";
 
@@ -80,7 +79,6 @@ export async function PUT(req: Request) {
     const services = await createAgentSessionServices({
       cwd,
       agentDir,
-      resourceLoaderOptions: { extensionFactories: [llamaCppExtension] },
       ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),
     });
     const { settingsManager } = services;

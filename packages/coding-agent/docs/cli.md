@@ -139,9 +139,9 @@ pi --extension ./review.ts
 See [Configuration](configuration.md) for conventional directories and project trust, [Settings](settings.md#resources) for configured paths, and [Pi Packages](packages.md) for package sources.
 
 - `-e`, `--extension <path>`<br>
-  Loads an extension file or directory, or a built-in extension such as `builtin:llama.cpp`, and is repeatable.
+  Loads an extension file or directory, or a built-in extension (`builtin:<name>`), and is repeatable.
 - `-ne`, `--no-extensions`<br>
-  Disables discovered, configured, and built-in extensions. Explicit `-e` paths still load, so `pi -ne -e builtin:llama.cpp` keeps only the built-in llama.cpp support.
+  Disables discovered, configured, and built-in extensions. Explicit `-e` paths still load.
 - `--skill <path>`<br>
   Loads a skill file or directory and is repeatable.
 - `-ns`, `--no-skills`<br>

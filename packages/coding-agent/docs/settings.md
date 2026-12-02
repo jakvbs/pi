@@ -162,7 +162,7 @@ Resource paths in user settings resolve from the agent directory. Paths in proje
 
 Resource arrays support glob exclusions with `!pattern`, exact inclusion with `+path`, and exact exclusion with `-path`. Pi loads resources listed in both user-level and project settings.
 
-The built-in extension is named `builtin:llama.cpp` in `extensions`. It loads by default; `-builtin:llama.cpp` disables it. A `+builtin:<name>` or `-builtin:<name>` entry in project settings overrides the user setting. `--no-extensions` disables them too, and `-e builtin:<name>` loads one explicitly.
+Built-in extensions are named `builtin:<name>` in `extensions`. They load by default; `-builtin:<name>` disables one. A `+builtin:<name>` or `-builtin:<name>` entry in project settings overrides the user setting. `--no-extensions` disables them too, and `-e builtin:<name>` loads one explicitly.
 
 ## Updates and warnings
 

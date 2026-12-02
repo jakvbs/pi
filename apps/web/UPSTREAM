@@ -59,3 +59,5 @@
 	exclude = lib/i18n/messages/zh-TW.ts
 	exclude = docs/i18n.md
 	exclude = lib/i18n/messages/ko.ts
+	exclude = lib/pi-sdk-internals.ts
+	exclude = lib/llama-cpp.integration.test.mjs
