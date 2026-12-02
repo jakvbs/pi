@@ -6,10 +6,13 @@
 # One git glob pathspec per line: `*` stays within a directory, `**` crosses directories, a directory matches
 # everything below it, and a leading `!` keeps what it matches.
 
-# Apps of upstream's p2/p3 product.
+# Apps of upstream's p2/p3/p4 product.
 apps/p2
 apps/p2-mac
 apps/p3
+apps/p3-mac
+apps/p3-windows
+apps/p4
 
 # GitHub: only CI runs in the fork; issues and PRs go nowhere upstream.
 .github
@@ -131,6 +134,7 @@ packages/agent/examples/mcp-codemode
 packages/codemode
 packages/coding-agent/docs/codemode.md
 packages/coding-agent/docs/mcp.md
+packages/coding-agent/src/core/mcp-config-schema.ts
 packages/coding-agent/src/core/mcp-servers.ts
 packages/coding-agent/src/core/radius-mcp.ts
 packages/coding-agent/src/extensions/codemode

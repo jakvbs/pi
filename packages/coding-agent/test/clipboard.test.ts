@@ -52,6 +52,7 @@ beforeEach(() => {
 		"TERMUX_VERSION",
 		"WT_SESSION",
 		"WSL_DISTRO_NAME",
+		"WSL_INTEROP",
 		"WSLENV",
 		"PI_CLIPBOARD_OSC52",
 	])
