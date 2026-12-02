@@ -2,9 +2,9 @@
 // Fetches, imports and records the upstream and reference repositories that extensions/*/UPSTREAM and apps/*/UPSTREAM name.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { lockfile, manifests, pinWorkspaceVersions, regenerateLockfile } from "../scripts/root-lockfile.mjs";
@@ -16,7 +16,7 @@ const lockfileCheck = fileURLToPath(new URL("../scripts/check-lockfile-commit.mj
 const usage = `Usage:
   node extensions/upstream.mjs status
   node extensions/upstream.mjs import <name> [--skip <sha>]... [-m <body>]
-  node extensions/upstream.mjs record <name> [<reference>] [-m <body>]
+  node extensions/upstream.mjs record <name> [<reference>] [--skip <sha>]... [-m <body>]
 
 <name> is an extension's directory name under extensions/ or an app's path, such as apps/web.
 
@@ -46,7 +46,12 @@ if (values.help) {
 } else if (command === "import" && name && !reference) {
 	importUpstream(name, values.skip, values.message);
 } else if (command === "record" && name) {
-	record(section(name, reference), values.message);
+	const target = section(name, reference);
+	const skipped =
+		!target.reference && values.skip.length > 0
+			? new Set([...readSkippedState(name), ...values.skip.map((sha) => revParse(`${sha}^{commit}`))])
+			: undefined;
+	record(target, values.message, skipped);
 } else {
 	fail(usage);
 }
@@ -115,6 +120,7 @@ function importUpstream(name, skip, body) {
 			const theirsRoot = rootTreeWithSubtree(dir, targetSub);
 			const baseCommit = commitTree(baseRoot, [], `base ${name}`);
 			const theirsCommit = commitTree(theirsRoot, [baseCommit], label);
+			writeSkippedState(name, skipped);
 			const cp = spawnSync("git", ["cherry-pick", "--no-commit", theirsCommit], {
 				cwd: root,
 				stdio: "inherit",
@@ -126,11 +132,12 @@ function importUpstream(name, skip, body) {
 			}
 		}
 	}
+	writeSkippedState(name, skipped);
 	record(upstream, body, skipped);
 }
 
 /** Writes the fetched commit of `current` to UPSTREAM and commits it (with any staged import changes in `directory`). */
-function record(current, body, skipped = new Set()) {
+function record(current, body, skipped) {
 	assertNoConflicts();
 	const head = revParse(current.trackingRef);
 	const dir = directory(current.name);
@@ -159,7 +166,8 @@ function record(current, body, skipped = new Set()) {
 	if (refresh) refreshLockfile(current.name, manifest, body);
 	const range = from && from !== head ? `${short(from)}..${short(head)}` : short(head);
 	const subject = `chore(${scope}): import ${current.name} upstream ${range}`;
-	const summary = upstreamSummary(current, from, head, skipped);
+	const effectiveSkipped = skipped ?? readSkippedState(current.name);
+	const summary = upstreamSummary(current, from, head, effectiveSkipped);
 	const fullBody = [body, summary].filter(Boolean).join("\n\n");
 	const commit = spawnSync("git", ["commit", "-m", subject, ...(fullBody ? ["-m", fullBody] : [])], {
 		cwd: root,
@@ -167,6 +175,7 @@ function record(current, body, skipped = new Set()) {
 	});
 	// Writing the same commit again is a no-op, so a rerun after a failed hook commits the staged import and UPSTREAM.
 	if (commit.status !== 0) fail("git commit failed; fix the cause and run record again");
+	rmSync(skipStateFile(current.name), { force: true });
 }
 
 /**
@@ -374,6 +383,34 @@ function pathspec(current) {
 /** `word` quoted for a shell when it holds pathspec magic. */
 function shellWord(word) {
 	return word.startsWith(":(") ? `'${word}'` : word;
+}
+
+/** Path in git's local metadata directory storing pending skipped commit SHAs for `name`. */
+function skipStateFile(name) {
+	const safeName = name.replace(/[^a-zA-Z0-9._-]/g, "_");
+	return resolve(root, git(["rev-parse", "--git-path", `pi-upstream-skip-${safeName}`]).trim());
+}
+
+/** Reads pending skipped commit SHAs saved by an interrupted `import --skip` for `name`. */
+function readSkippedState(name) {
+	const file = skipStateFile(name);
+	if (!existsSync(file)) return new Set();
+	return new Set(
+		readFileSync(file, "utf8")
+			.split("\n")
+			.map((line) => line.trim())
+			.filter(Boolean),
+	);
+}
+
+/** Saves `skipped` SHAs for `name`, or removes any stale state file when `skipped` is empty. */
+function writeSkippedState(name, skipped) {
+	const file = skipStateFile(name);
+	if (skipped.size === 0) {
+		rmSync(file, { force: true });
+	} else {
+		writeFileSync(file, `${[...skipped].join("\n")}\n`);
+	}
 }
 
 function revParse(rev) {

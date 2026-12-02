@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -22,14 +23,23 @@ if (process.env.FAKE_NPM_FAILS) {
 	process.exit(1);
 }
 const { version, dependencies } = JSON.parse(readFileSync("apps/web/package.json", "utf8"));
-writeFileSync("package-lock.json", JSON.stringify({ from: lock.from, packages: { "apps/web": { version, dependencies } } }));
+writeFileSync(
+	"package-lock.json",
+	JSON.stringify({ from: lock.from, packages: { "apps/web": { version, dependencies }, "node_modules/left-pad": { version } } }),
+);
 `;
 const installed = "install --package-lock-only --ignore-scripts\n";
 const allow = { PI_ALLOW_LOCKFILE_CHANGE: "1" };
 const manifest = (version, kept = "1.0.0") =>
 	`${JSON.stringify({ name: "web", version, dependencies: { "@pi/kept": kept, "left-pad": "1.0.0" } }, null, 2)}\n`;
 const lock = (from, version) =>
-	JSON.stringify({ from, packages: { "apps/web": { version, dependencies: { "@pi/kept": "1.0.0", "left-pad": "1.0.0" } } } });
+	JSON.stringify({
+		from,
+		packages: {
+			"apps/web": { version, dependencies: { "@pi/kept": "1.0.0", "left-pad": "1.0.0" } },
+			"node_modules/left-pad": { version },
+		},
+	});
 
 /** Creates an upstream repository holding packages/ext (or root when upstreamPath is "") and a fork copied from its first commit. */
 async function setup(t, upstreamSection = "upstream", target = "extensions/ext", upstreamPath = "packages/ext") {
@@ -521,4 +531,75 @@ test("pins the imported package.json to the fork's workspace versions before it 
 	assert.equal(fork.git("show", "HEAD:package-lock.json"), lock("committed", "2.0.0"));
 	assert.equal(fork.git("diff", "--name-only", "HEAD^", "HEAD"), [...imported, "package-lock.json"].join("\n"));
 	assert.equal(fork.git("status", "--porcelain"), "");
+});
+
+test("preserves [skipped] markers when record finishes an import stopped by the lockfile gate", async (t) => {
+	const { upstream, fork, run, runWith } = await setupWorkspace(t);
+	const skipped = await upstream.commit("skip this", { "skip.ts": "skip\n" });
+	run("status");
+	const stateFile = join(fork.dir, ".git", "pi-upstream-skip-apps_web");
+
+	const stopped = run("import", "apps/web", "--skip", skipped.slice(0, 9), "-m", "Skipped skip.ts.");
+	assert.equal(stopped.status, 1);
+	assert.match(stopped.stderr, /PI_ALLOW_LOCKFILE_CHANGE=1/);
+	assert.equal(existsSync(stateFile), true);
+
+	const recorded = runWith(allow, "record", "apps/web", "-m", "Skipped skip.ts.");
+	assert.equal(recorded.status, 0, recorded.stderr);
+	assert.equal(existsSync(stateFile), false);
+	assert.equal(existsSync(join(fork.dir, "apps/web/skip.ts")), false);
+	const body = fork.git("log", "-1", "--format=%b");
+	assert.match(body, /^Skipped skip\.ts\./);
+	assert.match(body, new RegExp(`- \\[skipped\\] ${skipped.slice(0, 7)} skip this`));
+	assert.match(body, /- \S+ release/);
+});
+
+test("preserves [skipped] markers when record finishes an import stopped by conflicts", async (t) => {
+	const { upstream, fork, run } = await setup(t);
+	await fork.commit("fork change", { "extensions/ext/index.ts": "fork\n" });
+	const skipped = await upstream.commit("skip helper", { "packages/ext/skip.ts": "skip\n" });
+	const conflicting = await upstream.commit("conflict index", { "packages/ext/index.ts": "two\n" });
+	run("status");
+	const stateFile = join(fork.dir, ".git", "pi-upstream-skip-ext");
+
+	const conflicted = run("import", "ext", "--skip", skipped.slice(0, 9));
+	assert.equal(conflicted.status, 1);
+	assert.match(conflicted.stderr, /Conflict applying ext upstream/);
+	assert.equal(existsSync(stateFile), true);
+
+	await writeFile(join(fork.dir, "extensions/ext/index.ts"), "fork two\n");
+	fork.git("add", "extensions/ext/index.ts");
+	const recorded = run("record", "ext");
+	assert.equal(recorded.status, 0, recorded.stderr);
+	assert.equal(existsSync(stateFile), false);
+	assert.equal(existsSync(join(fork.dir, "extensions/ext/skip.ts")), false);
+	const body = fork.git("log", "-1", "--format=%b");
+	assert.match(body, new RegExp(`- ${conflicting.slice(0, 7)} conflict index`));
+	assert.match(body, new RegExp(`- \\[skipped\\] ${skipped.slice(0, 7)} skip helper`));
+});
+
+test("does not inherit stale [skipped] markers on a fresh import without --skip", async (t) => {
+	const { upstream, fork, run } = await setup(t);
+	await fork.commit("fork change", { "extensions/ext/index.ts": "fork\n" });
+	const skipped = await upstream.commit("skip helper", { "packages/ext/skip.ts": "skip\n" });
+	const kept = await upstream.commit("conflict index", { "packages/ext/index.ts": "two\n" });
+	run("status");
+	const stateFile = join(fork.dir, ".git", "pi-upstream-skip-ext");
+
+	const conflicted = run("import", "ext", "--skip", skipped.slice(0, 9));
+	assert.equal(conflicted.status, 1);
+	assert.equal(existsSync(stateFile), true);
+
+	// Abort the conflicted import and reset fork change so a fresh import without --skip applies cleanly.
+	fork.git("restore", "--staged", "--worktree", "--", "extensions/ext");
+	await fork.commit("restore upstream index", { "extensions/ext/index.ts": "one\n" });
+
+	const fresh = run("import", "ext");
+	assert.equal(fresh.status, 0, fresh.stderr);
+	assert.equal(existsSync(stateFile), false);
+	assert.equal(await fork.read("extensions/ext/skip.ts"), "skip\n");
+	const body = fork.git("log", "-1", "--format=%b");
+	assert.doesNotMatch(body, /\[skipped\]/);
+	assert.match(body, new RegExp(`- ${kept.slice(0, 7)} conflict index`));
+	assert.match(body, new RegExp(`- ${skipped.slice(0, 7)} skip helper`));
 });
