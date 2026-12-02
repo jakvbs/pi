@@ -48,7 +48,7 @@ function getLockfilePackageChanges() {
 }
 
 function isWorkspacePackagePath(lockPath) {
-	return lockPath.startsWith("packages/");
+	return !lockPath.includes("node_modules/") && (lockPath.startsWith("packages/") || lockPath.startsWith("apps/"));
 }
 
 function hasOnlyWorkspacePackageChanges(changes) {
