@@ -19,6 +19,3 @@ v3_spec.md
 # editor swap files
 *.swp
 *.swo
-
-# The root .gitignore ignores dist/; pi.extensions loads the committed prebuilt dist/index.ts.
-!dist/

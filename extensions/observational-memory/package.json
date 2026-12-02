@@ -17,14 +17,13 @@
   ],
   "pi": {
     "extensions": [
-      "./dist/index.ts"
+      "./src/index.ts"
     ]
   },
   "scripts": {
-    "build": "node scripts/build.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "check": "npm run build && git diff --exit-code -- dist && npm run typecheck && npm test"
+    "check": "npm run typecheck && npm test"
   },
   "peerDependencies": {
     "@earendil-works/pi-agent-core": "*",

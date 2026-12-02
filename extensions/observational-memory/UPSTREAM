@@ -5,3 +5,5 @@
 	exclude = .github
 	exclude = package-lock.json
 	exclude = scripts/verify-release-identity.mjs
+	exclude = dist
+	exclude = scripts/build.js

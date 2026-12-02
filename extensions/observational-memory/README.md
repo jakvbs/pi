@@ -180,13 +180,13 @@ This copy lives in the pi monorepo at `extensions/observational-memory` and is n
 pi install /absolute/path/to/pi/extensions/observational-memory
 ```
 
-Pi loads the extension from the prebuilt `dist/index.ts` module that the package `pi.extensions` entry points at.
+Pi loads the extension from `src/index.ts`, the package's `pi.extensions` entry.
 
 ---
 
 ## Development
 
-`src/` is the source of truth. To regenerate the prebuilt module after editing `src/`, run `npm run build`. `npm run check` fails when `dist/` is stale.
+`npm run check` typechecks and runs the tests.
 
 ---
 

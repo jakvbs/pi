@@ -49,14 +49,12 @@ Tests: `npm test` (vitest); typecheck: `npm run typecheck`.
 result already carries `fallbackUsed: true` is never retried again. Do not make the fallback mandatory: with none configured, the previous skip/fail-safe behavior
 must be byte-for-byte unchanged (covered by `tests/runtime.test.ts` and `tests/consolidation-trigger.test.ts`).
 
-## Prebuilt extension entry
+## Extension entry
 
-`pi.extensions` loads the committed prebuilt module at `dist/index.ts`, so `src/` edits need
-`npm run build` before committing. `npm run check` rebuilds the module, fails when `dist/` is stale, then
-typechecks and runs the tests; no CI runs it, so run it before every commit here (a base branch that moved
-and changed `src/` also needs a rebuild). The root `.gitignore` ignores `dist/`; the local `.gitignore`
-re-includes it. Keep the output's `.ts`
-extension and the host packages external — `scripts/build.js` explains why.
+`pi.extensions` loads `src/index.ts`; Pi's extension loader transpiles it through jiti, which resolves
+`@earendil-works/*` to the host's own modules. The fork keeps no prebuilt `dist/` (upstream's `dist` and
+`scripts/build.js` are excluded in `UPSTREAM`). `npm run check` typechecks and runs the tests; no CI runs
+it, so run it before every commit here.
 
 ## Rules and enforcement
 
@@ -70,7 +68,6 @@ After a correction, fix the cause and update this table. A rule without enforcem
 | A token clock's name starts with its unit: `raw*` (local estimate), `measured*`/`real*` (provider tokens). | None: naming judgment, stated in `src/session-ledger/progress.ts`. |
 | A warning about a condition that can outlast a memory pass (a failing stage or primary model, a missing model) goes through `runtime.warnings` (`src/warnings.ts`): shown once while the condition holds, again after it cleared. Passes restart on every turn while a stage is due. | `tests/worker-requests-end-to-end.test.ts`: a stage that keeps failing and a primary that keeps failing behind a working fallback each warn once in a real Pi session. |
 | `/om:status` and every other view (pi-web's memory panel) read memory status from one function, `memoryStatus` in `src/memory-status.ts`: the command renders it, `MEMORY_STATUS_EVENT` on `pi.events` publishes it, `memoryCountLines` serves a view without a running extension. | `tests/memory-status.test.ts`: the published status renders to the exact `/om:status` text, also with a stage error. |
-| Committed `dist/` matches `src/`. | `npm run check` (`git diff --exit-code -- dist`); no CI or hook runs it. |
 
 ## Maintaining this file
 
