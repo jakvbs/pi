@@ -2,18 +2,19 @@
 // Keeps the upstream paths the fork deleted deleted: `check` fails while one is tracked, `resolve` removes them after
 // a merge of upstream/main. The patterns come from fork-deleted.txt (paths of upstream/main) and from the `exclude`
 // keys of every extensions/*/UPSTREAM and apps/*/UPSTREAM (paths of that tree, which extensions/upstream.mjs drops
-// on import). During a merge `resolve` also settles the two conflicts that need no judgement: a
-// packages/*/CHANGELOG.md takes upstream's side, and the root package-lock.json is regenerated.
+// on import). During a merge `resolve` also settles what else needs no judgement: a packages/*/CHANGELOG.md takes
+// upstream's side, workspace packages are pinned to their versions and the root package-lock.json is regenerated.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const usage = `Usage:
   node scripts/fork-deleted.mjs check     fail when a tracked file matches a fork-deleted pattern
   node scripts/fork-deleted.mjs resolve   after git merge --no-commit upstream/main: git rm every file that matches one,
-                                          take upstream's side of each conflicted packages/*/CHANGELOG.md and
-                                          regenerate package-lock.json once every package.json is merged`;
+                                          take upstream's side of each conflicted packages/*/CHANGELOG.md and,
+                                          once every package.json is merged, pin workspace packages to their
+                                          versions and regenerate package-lock.json`;
 
 const lockfile = "package-lock.json";
 // The files npm builds the root lockfile from: the root package.json and one per workspace (`workspaces` there).
@@ -83,14 +84,8 @@ function settleLockfile() {
 		console.log(list(pending));
 		return true;
 	}
-	const stale = stalePins();
-	if (stale.length > 0) {
-		// npm would install such a package from the registry instead of linking the workspace.
-		console.log(`${lockfile} is not regenerated while a workspace pins another version of a workspace package than it has.`);
-		console.log(`Change these pins, then run ${rerun} again:`);
-		console.log(list(stale.map(({ file, name, pin, version }) => `${file}: ${name} ${pin}, the workspace is ${version}`)));
-		return true;
-	}
+	const pinned = pinWorkspaceVersions();
+	if (pinned.length > 0) console.log(`Pinned workspace packages to the versions they have:\n${list(pinned)}`);
 	// The fork's side is the base: it holds apps/web and its dependencies, which upstream's lockfile lacks. From there
 	// npm changes only what the merged package.json files require; from upstream's side it would resolve all of those
 	// versions anew.
@@ -107,7 +102,7 @@ function settleLockfile() {
 		console.error(`Fix the cause, then run ${rerun} again.`);
 		process.exit(1);
 	}
-	if (!conflicted && spawnSync("git", ["diff", "--quiet", "--", lockfile], { cwd: root }).status === 0) return false;
+	if (!conflicted && spawnSync("git", ["diff", "--quiet", "--", lockfile], { cwd: root }).status === 0) return pinned.length > 0;
 	execFileSync("git", ["add", "--", lockfile], { cwd: root });
 	console.log(`${conflicted ? `Regenerated ${lockfile} from the fork's side` : `Refreshed the merged ${lockfile}`} with npm install.`);
 	console.log("The merge commit needs PI_ALLOW_LOCKFILE_CHANGE=1.");
@@ -115,23 +110,39 @@ function settleLockfile() {
 }
 
 /**
- * Dependencies of a workspace on a workspace package that are pinned to another version than that package has, as
- * happens to a workspace only the fork has (apps/web) when upstream releases.
+ * Pins every workspace's dependencies on workspace packages to the versions those packages have, stages the changed
+ * package.json files and returns one line per changed pin. A workspace only the fork has (apps/web) keeps its pins
+ * when upstream releases, and npm would then install those packages from the registry instead of linking the
+ * workspaces.
  */
-function stalePins() {
+function pinWorkspaceVersions() {
 	const workspaces = execFileSync("git", ["ls-files", "-z", "--", ...manifests], { cwd: root, encoding: "utf8" })
 		.split("\0")
 		.filter(Boolean)
-		.map((file) => ({ file, manifest: JSON.parse(readFileSync(join(root, file), "utf8")) }));
+		.map((file) => {
+			const text = readFileSync(join(root, file), "utf8");
+			return { file, text, manifest: JSON.parse(text) };
+		});
 	const versions = new Map(workspaces.map(({ manifest }) => [manifest.name, manifest.version]));
-	return workspaces.flatMap(({ file, manifest }) =>
-		["dependencies", "devDependencies", "optionalDependencies"].flatMap((section) =>
-			Object.entries(manifest[section] ?? {})
+	const pinned = [];
+	for (const { file, text, manifest } of workspaces) {
+		const before = pinned.length;
+		for (const section of ["dependencies", "devDependencies", "optionalDependencies"]) {
+			for (const [name, pin] of Object.entries(manifest[section] ?? {})) {
+				const version = versions.get(name);
 				// A pin is an exact version; `file:` and other specifiers that are not versions stay as they are.
-				.filter(([name, pin]) => versions.has(name) && /^\d/.test(pin) && pin !== versions.get(name))
-				.map(([name, pin]) => ({ file, name, pin, version: versions.get(name) })),
-		),
-	);
+				if (version === undefined || !/^\d/.test(pin) || pin === version) continue;
+				manifest[section][name] = version;
+				pinned.push(`${file}: ${name} ${pin} -> ${version}`);
+			}
+		}
+		if (pinned.length > before) {
+			// Written the way npm writes it, with the file's own indentation (tabs in packages/*, two spaces in apps/web).
+			writeFileSync(join(root, file), `${JSON.stringify(manifest, null, /^[\t ]+/m.exec(text)?.[0])}\n`);
+			execFileSync("git", ["add", "--", file], { cwd: root });
+		}
+	}
+	return pinned;
 }
 
 /** One indented line per entry. */

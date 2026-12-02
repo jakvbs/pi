@@ -305,34 +305,39 @@ test("resolve refreshes a cleanly merged lockfile when the merge changed a packa
 	assert.equal(run("resolve").stdout, "Nothing to resolve.\n");
 });
 
-test("resolve leaves the lockfile while a workspace pins another version of a workspace package than it has", async (t) => {
-	const web = (pin) =>
-		`{"name":"web","version":"5.0.0","dependencies":{"@pi/kept":"${pin}","left-pad":"1.3.0","local":"file:../local"}}\n`;
-	const { git, write, read, run } = await merging(
+test("resolve pins a workspace's dependencies on workspace packages to the versions the merge gave them", async (t) => {
+	// Only the fork has apps/web. `local` is a workspace package too, but not named by version.
+	const dependencies = (kept) => ({ "@pi/kept": kept, "left-pad": "1.0.0", local: "file:../../packages/local" });
+	const web = (kept) =>
+		`${JSON.stringify({ name: "web", version: "5.0.0", dependencies: dependencies(kept), devDependencies: { "@pi/kept": kept } }, null, 2)}\n`;
+	const { git, read, run } = await merging(
 		t,
 		{
 			"package.json": '{"version":"1"}\n',
 			"package-lock.json": '{"from":"base"}\n',
-			"packages/kept/package.json": '{"name":"@pi/kept","version":"1.0.0"}\n',
-			"apps/web/package.json": web("1.0.0"),
+			"packages/kept/package.json": '{\n\t"name": "@pi/kept",\n\t"version": "1.0.0"\n}\n',
+			"packages/local/package.json": '{\n\t"name": "local",\n\t"version": "1.0.0",\n\t"dependencies": {\n\t\t"@pi/kept": "1.0.0"\n\t}\n}\n',
 		},
-		{ "package-lock.json": '{"from":"upstream"}\n', "packages/kept/package.json": '{"name":"@pi/kept","version":"2.0.0"}\n' },
-		{ "package-lock.json": '{"from":"fork"}\n' },
+		{
+			"package-lock.json": '{"from":"upstream"}\n',
+			"packages/kept/package.json": '{\n\t"name": "@pi/kept",\n\t"version": "2.0.0"\n}\n',
+			"packages/local/package.json": '{\n\t"name": "local",\n\t"version": "2.0.0",\n\t"dependencies": {\n\t\t"@pi/kept": "2.0.0"\n\t}\n}\n',
+		},
+		{ "package-lock.json": '{"from":"fork"}\n', "apps/web/package.json": web("1.0.0") },
 	);
-	assert.equal(git("status", "--porcelain"), "UU package-lock.json\nM  packages/kept/package.json");
+	const merged = "UU package-lock.json\nM  packages/kept/package.json\nM  packages/local/package.json";
+	assert.equal(git("status", "--porcelain"), merged);
 
-	const deferred = run("resolve");
-	assert.equal(deferred.status, 0, deferred.stderr);
-	assert.match(deferred.stdout, /\n {2}apps\/web\/package\.json: @pi\/kept 1\.0\.0, the workspace is 2\.0\.0\n$/);
-	assert.match(deferred.stdout, /fork-deleted\.mjs resolve again/);
-	assert.equal(git("status", "--porcelain"), "UU package-lock.json\nM  packages/kept/package.json");
-	assert.match(await read("package-lock.json"), /^<<<<<<< /);
-
-	await write({ "apps/web/package.json": web("2.0.0") });
 	const resolved = run("resolve");
 	assert.equal(resolved.status, 0, resolved.stderr);
+	assert.match(resolved.stdout, /\n {2}apps\/web\/package\.json: @pi\/kept 1\.0\.0 -> 2\.0\.0\n {2}apps\/web\/package\.json: @pi\/kept 1\.0\.0 -> 2\.0\.0\nRegenerated /);
+	assert.equal(await read("apps/web/package.json"), web("2.0.0"));
 	assert.equal(await read("package-lock.json"), regenerated("fork", "1"));
-	assert.equal(git("ls-files", "--unmerged"), "");
+	const settled = "M  apps/web/package.json\nM  package-lock.json\nM  packages/kept/package.json\nM  packages/local/package.json";
+	assert.equal(git("status", "--porcelain"), settled);
+
+	assert.equal(run("resolve").stdout, "Nothing to resolve.\n");
+	assert.equal(git("status", "--porcelain"), settled);
 });
 
 test("resolve does nothing outside a merge and in a merge that leaves it nothing", async (t) => {
