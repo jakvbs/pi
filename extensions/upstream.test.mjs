@@ -2,20 +2,50 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 const script = fileURLToPath(new URL("./upstream.mjs", import.meta.url));
+// The check the repository's pre-commit hook runs first; the throwaway forks with a lockfile run it as their hook.
+const lockfileCheck = fileURLToPath(new URL("../scripts/check-lockfile-commit.mjs", import.meta.url));
+
+// Stands in for `npm install --package-lock-only`: it logs its arguments, and the lockfile it writes names the
+// lockfile it started from and what apps/web/package.json says. With FAKE_NPM_FAILS it fails after writing half a
+// lockfile.
+const fakeNpm = `import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+appendFileSync(process.env.FAKE_NPM_CALLS, process.argv.slice(2).join(" ") + "\\n");
+const lock = JSON.parse(readFileSync("package-lock.json", "utf8"));
+if (process.env.FAKE_NPM_FAILS) {
+	writeFileSync("package-lock.json", "half written");
+	console.error("npm error network request failed");
+	process.exit(1);
+}
+const { version, dependencies } = JSON.parse(readFileSync("apps/web/package.json", "utf8"));
+writeFileSync("package-lock.json", JSON.stringify({ from: lock.from, packages: { "apps/web": { version, dependencies } } }));
+`;
+const installed = "install --package-lock-only --ignore-scripts\n";
+const allow = { PI_ALLOW_LOCKFILE_CHANGE: "1" };
+const manifest = (version, kept = "1.0.0") =>
+	`${JSON.stringify({ name: "web", version, dependencies: { "@pi/kept": kept, "left-pad": "1.0.0" } }, null, 2)}\n`;
+const lock = (from, version) =>
+	JSON.stringify({ from, packages: { "apps/web": { version, dependencies: { "@pi/kept": "1.0.0", "left-pad": "1.0.0" } } } });
 
 /** Creates an upstream repository holding packages/ext (or root when upstreamPath is "") and a fork copied from its first commit. */
 async function setup(t, upstreamSection = "upstream", target = "extensions/ext", upstreamPath = "packages/ext") {
 	const base = await mkdtemp(join(tmpdir(), "pi-extensions-upstream-"));
 	t.after(() => rm(base, { recursive: true, force: true }));
+	// `npm` on PATH is the stand-in, so no test reaches the registry and each can tell whether npm ran.
+	await mkdir(join(base, "bin"));
+	await writeFile(join(base, "bin/npm.mjs"), fakeNpm);
+	await writeFile(join(base, "bin/npm"), `#!/bin/sh\nexec "${process.execPath}" "${join(base, "bin/npm.mjs")}" "$@"\n`, { mode: 0o755 });
 	// The user's global config (hooks, signing) must not reach the throwaway repositories.
 	const env = {
 		...process.env,
 		HOME: base,
+		PATH: `${join(base, "bin")}${delimiter}${process.env.PATH}`,
+		FAKE_NPM_CALLS: join(base, "npm-calls"),
+		PI_ALLOW_LOCKFILE_CHANGE: "",
 		GIT_CONFIG_GLOBAL: "/dev/null",
 		GIT_CONFIG_NOSYSTEM: "1",
 		GIT_AUTHOR_NAME: "Test",
@@ -54,8 +84,33 @@ async function setup(t, upstreamSection = "upstream", target = "extensions/ext",
 		[`${target}/index.ts`]: "one\n",
 		[`${target}/UPSTREAM`]: `${sectionHeader}\n\turl = ${upstream.dir}\n\tbranch = main\n${pathLine}\tcommit = ${first}\n`,
 	});
-	const run = (...args) => spawnSync(process.execPath, [script, ...args], { cwd: fork.dir, env, encoding: "utf8" });
-	return { upstream, fork, first, run };
+	const runWith = (extra, ...args) => spawnSync(process.execPath, [script, ...args], { cwd: fork.dir, env: { ...env, ...extra }, encoding: "utf8" });
+	const run = (...args) => runWith({}, ...args);
+	const npmCalls = () => readFile(env.FAKE_NPM_CALLS, "utf8").catch(() => "");
+	return { upstream, fork, first, run, runWith, npmCalls };
+}
+
+/**
+ * Like `setup` for apps/web, which is an npm workspace of the fork here: the fork has a root lockfile and the real
+ * lockfile check as its pre-commit hook, and upstream has released `upstreamManifest` with a changed index.ts.
+ */
+async function setupWorkspace(t, upstreamManifest = manifest("2.0.0")) {
+	const repos = await setup(t, "upstream", "apps/web", "");
+	const { upstream, fork, run } = repos;
+	const base = await upstream.commit("add manifest", { "package.json": manifest("1.0.0") });
+	await fork.commit("add workspace", {
+		"package.json": '{"workspaces":["packages/*","apps/*"]}\n',
+		"package-lock.json": lock("committed", "1.0.0"),
+		"packages/kept/package.json": '{"name":"@pi/kept","version":"1.0.0"}\n',
+		"extensions/.keep": "",
+		"apps/web/package.json": manifest("1.0.0"),
+		"apps/web/UPSTREAM": `[upstream]\n\turl = ${upstream.dir}\n\tbranch = main\n\tcommit = ${base}\n`,
+	});
+	await writeFile(join(fork.dir, ".git/hooks/pre-commit"), `#!/bin/sh\nexec "${process.execPath}" "${lockfileCheck}"\n`, { mode: 0o755 });
+	const head = await upstream.commit("release", { "package.json": upstreamManifest, "index.ts": "two\n" });
+	run("status");
+	const imported = ["apps/web/UPSTREAM", "apps/web/index.ts", "apps/web/package.json"];
+	return { ...repos, base, head, imported, staged: (...files) => files.map((file) => `M  ${file}`).join("\n") };
 }
 
 test("squashes upstream commits under path into one commit with range and summary", async (t) => {
@@ -293,4 +348,177 @@ test("rejects an exclude with a ! exception", async (t) => {
 	const status = run("status");
 	assert.equal(status.status, 1);
 	assert.match(status.stderr, /exclude takes no ! exceptions/);
+});
+
+test("commits the refreshed root lockfile with an import that changes a workspace's package.json", async (t) => {
+	const { fork, base, head, imported, runWith, npmCalls } = await setupWorkspace(t);
+
+	const beforeCount = Number(fork.git("rev-list", "--count", "HEAD"));
+	const result = runWith(allow, "import", "apps/web");
+	assert.equal(result.status, 0, result.stderr);
+	assert.match(result.stdout, /Refreshed package-lock\.json for apps\/web\/package\.json/);
+	// The hook ran on the commit and took the lockfile for the variable.
+	assert.match(result.stderr, /PI_ALLOW_LOCKFILE_CHANGE is set, allowing commit/);
+	assert.equal(Number(fork.git("rev-list", "--count", "HEAD")), beforeCount + 1);
+	assert.equal(fork.git("log", "-1", "--format=%s"), `chore(web): import apps/web upstream ${base.slice(0, 9)}..${head.slice(0, 9)}`);
+	assert.equal(fork.git("diff", "--name-only", "HEAD^", "HEAD"), [...imported, "package-lock.json"].join("\n"));
+	assert.equal(await fork.read("apps/web/package.json"), manifest("2.0.0"));
+	assert.equal(await fork.read("package-lock.json"), lock("committed", "2.0.0"));
+	assert.equal(await npmCalls(), installed);
+	assert.equal(fork.git("status", "--porcelain"), "");
+});
+
+test("calls no npm and takes no staged lockfile for an import that leaves a workspace's package.json as it is", async (t) => {
+	const { fork, imported, run, runWith, npmCalls } = await setupWorkspace(t, manifest("1.0.0"));
+	await fork.commit("fork change", { "apps/web/index.ts": "fork\n" });
+	assert.equal(run("import", "apps/web").status, 1);
+	await writeFile(join(fork.dir, "apps/web/index.ts"), "fork two\n");
+	fork.git("add", "apps/web/index.ts");
+
+	await writeFile(join(fork.dir, "package-lock.json"), lock("another session", "1.0.0"));
+	fork.git("add", "package-lock.json");
+	const refused = runWith(allow, "record", "apps/web");
+	assert.equal(refused.status, 1);
+	assert.match(refused.stderr, /staged changes outside apps\/web \(package-lock\.json\)/);
+	fork.git("restore", "--staged", "--worktree", "--", "package-lock.json");
+
+	const result = run("record", "apps/web");
+	assert.equal(result.status, 0, result.stderr);
+	assert.equal(fork.git("diff", "--name-only", "HEAD^", "HEAD"), imported.slice(0, 2).join("\n"));
+	assert.equal(await npmCalls(), "");
+	assert.equal(fork.git("status", "--porcelain"), "");
+});
+
+test("calls no npm for an extension, which is no workspace, when its package.json changes", async (t) => {
+	const { upstream, fork, run, npmCalls } = await setup(t);
+	await fork.commit("add root", {
+		"package.json": '{"workspaces":["packages/*","apps/*"]}\n',
+		"package-lock.json": lock("committed", "1.0.0"),
+	});
+	await upstream.commit("add manifest", { "packages/ext/package.json": manifest("2.0.0") });
+	run("status");
+
+	const result = run("import", "ext");
+	assert.equal(result.status, 0, result.stderr);
+	assert.equal(fork.git("diff", "--name-only", "HEAD^", "HEAD"), "extensions/ext/UPSTREAM\nextensions/ext/package.json");
+	assert.equal(await npmCalls(), "");
+	assert.equal(await fork.read("package-lock.json"), lock("committed", "1.0.0"));
+});
+
+test("keeps the import staged when the lockfile commit is not allowed, and record commits it once it is", async (t) => {
+	const { fork, imported, staged, run, runWith, npmCalls } = await setupWorkspace(t);
+	const refused = staged(...imported, "package-lock.json");
+
+	const beforeCount = Number(fork.git("rev-list", "--count", "HEAD"));
+	const result = run("import", "apps/web", "-m", "Why.");
+	assert.equal(result.status, 1);
+	assert.match(result.stderr, /run PI_ALLOW_LOCKFILE_CHANGE=1 node extensions\/upstream\.mjs record apps\/web with the same -m\./);
+	// One message: the check's own text and a refused git commit do not show.
+	assert.doesNotMatch(result.stderr, /git commit/);
+	assert.equal(Number(fork.git("rev-list", "--count", "HEAD")), beforeCount);
+	assert.equal(fork.git("status", "--porcelain"), refused);
+	assert.equal(await fork.read("package-lock.json"), lock("committed", "2.0.0"));
+
+	assert.equal(run("record", "apps/web", "-m", "Why.").status, 1);
+	assert.equal(fork.git("status", "--porcelain"), refused);
+
+	const recorded = runWith(allow, "record", "apps/web", "-m", "Why.");
+	assert.equal(recorded.status, 0, recorded.stderr);
+	assert.equal(Number(fork.git("rev-list", "--count", "HEAD")), beforeCount + 1);
+	assert.equal(fork.git("diff", "--name-only", "HEAD^", "HEAD"), [...imported, "package-lock.json"].join("\n"));
+	assert.match(fork.git("log", "-1", "--format=%b"), /^Why\.\n\n- \S+ release$/);
+	assert.equal(fork.git("show", "HEAD:package-lock.json"), lock("committed", "2.0.0"));
+	// Every run builds the lockfile again instead of trusting the staged one.
+	assert.equal(await npmCalls(), installed.repeat(3));
+	assert.equal(fork.git("status", "--porcelain"), "");
+});
+
+test("restores the lockfile when npm fails, and record refreshes it later", async (t) => {
+	const { fork, imported, staged, run, runWith, npmCalls } = await setupWorkspace(t);
+
+	const beforeCount = Number(fork.git("rev-list", "--count", "HEAD"));
+	const failed = runWith({ ...allow, FAKE_NPM_FAILS: "1" }, "import", "apps/web");
+	assert.equal(failed.status, 1);
+	assert.match(failed.stderr, /npm error network request failed/);
+	assert.match(failed.stderr, /then run node extensions\/upstream\.mjs record apps\/web\./);
+	assert.equal(Number(fork.git("rev-list", "--count", "HEAD")), beforeCount);
+	assert.equal(fork.git("status", "--porcelain"), staged(...imported));
+	assert.equal(await fork.read("package-lock.json"), lock("committed", "1.0.0"));
+
+	// A lockfile an earlier run staged comes back too.
+	assert.equal(run("record", "apps/web").status, 1);
+	assert.equal(runWith({ ...allow, FAKE_NPM_FAILS: "1" }, "record", "apps/web").status, 1);
+	assert.equal(fork.git("status", "--porcelain"), staged(...imported, "package-lock.json"));
+	assert.equal(await fork.read("package-lock.json"), lock("committed", "2.0.0"));
+
+	const recorded = runWith(allow, "record", "apps/web");
+	assert.equal(recorded.status, 0, recorded.stderr);
+	assert.equal(Number(fork.git("rev-list", "--count", "HEAD")), beforeCount + 1);
+	assert.equal(fork.git("diff", "--name-only", "HEAD^", "HEAD"), [...imported, "package-lock.json"].join("\n"));
+	assert.equal(fork.git("show", "HEAD:package-lock.json"), lock("committed", "2.0.0"));
+	assert.equal(await npmCalls(), installed.repeat(4));
+	assert.equal(fork.git("status", "--porcelain"), "");
+});
+
+test("still refuses what the refresh did not make: staged files outside the app, another lockfile, unstaged manifests", async (t) => {
+	const { fork, imported, staged, run, runWith, npmCalls } = await setupWorkspace(t);
+	assert.equal(run("import", "apps/web").status, 1);
+	assert.equal(await npmCalls(), installed);
+
+	await writeFile(join(fork.dir, "package.json"), '{"workspaces":["packages/*","apps/*"],"version":"2"}\n');
+	const unstaged = runWith(allow, "record", "apps/web");
+	assert.equal(unstaged.status, 1);
+	assert.match(unstaged.stderr, /unstaged changes:\n M package\.json\n/);
+	fork.git("add", "package.json");
+	const outside = runWith(allow, "record", "apps/web");
+	assert.equal(outside.status, 1);
+	assert.match(outside.stderr, /staged changes outside apps\/web \(package\.json\)/);
+	fork.git("restore", "--staged", "--worktree", "--", "package.json");
+	// Neither run reached npm.
+	assert.equal(await npmCalls(), installed);
+	assert.equal(fork.git("status", "--porcelain"), staged(...imported, "package-lock.json"));
+
+	// A staged lockfile that is not the one npm builds from the committed lockfile is somebody else's.
+	await writeFile(join(fork.dir, "package-lock.json"), lock("another session", "2.0.0"));
+	fork.git("add", "package-lock.json");
+	const foreign = runWith(allow, "record", "apps/web");
+	assert.equal(foreign.status, 1);
+	assert.match(foreign.stderr, /the staged package-lock\.json is not what npm install builds/);
+	assert.equal(await fork.read("package-lock.json"), lock("another session", "2.0.0"));
+	assert.equal(fork.git("status", "--porcelain"), staged(...imported, "package-lock.json"));
+	assert.equal(fork.git("log", "-1", "--format=%s"), "add workspace");
+});
+
+test("refreshes the lockfile when record finishes an import whose conflicts were resolved by hand", async (t) => {
+	const { fork, imported, runWith, npmCalls } = await setupWorkspace(t);
+	await fork.commit("fork change", { "apps/web/index.ts": "fork\n" });
+
+	const beforeCount = Number(fork.git("rev-list", "--count", "HEAD"));
+	const conflicted = runWith(allow, "import", "apps/web");
+	assert.equal(conflicted.status, 1);
+	assert.match(conflicted.stderr, /Conflict applying apps\/web upstream/);
+	assert.equal(await npmCalls(), "");
+
+	await writeFile(join(fork.dir, "apps/web/index.ts"), "fork two\n");
+	fork.git("add", "apps/web/index.ts");
+	const recorded = runWith(allow, "record", "apps/web");
+	assert.equal(recorded.status, 0, recorded.stderr);
+	assert.equal(Number(fork.git("rev-list", "--count", "HEAD")), beforeCount + 1);
+	assert.equal(fork.git("diff", "--name-only", "HEAD^", "HEAD"), [...imported, "package-lock.json"].join("\n"));
+	assert.equal(fork.git("show", "HEAD:package-lock.json"), lock("committed", "2.0.0"));
+	assert.equal(await npmCalls(), installed);
+	assert.equal(fork.git("status", "--porcelain"), "");
+});
+
+test("pins the imported package.json to the fork's workspace versions before it refreshes the lockfile", async (t) => {
+	// Upstream moved to a release of @pi/kept that the fork's packages/kept does not have.
+	const { fork, imported, runWith } = await setupWorkspace(t, manifest("2.0.0", "2.0.0"));
+
+	const result = runWith(allow, "import", "apps/web");
+	assert.equal(result.status, 0, result.stderr);
+	assert.match(result.stdout, /\n {2}apps\/web\/package\.json: @pi\/kept 2\.0\.0 -> 1\.0\.0\n/);
+	assert.equal(fork.git("show", "HEAD:apps/web/package.json"), manifest("2.0.0").trimEnd());
+	assert.equal(fork.git("show", "HEAD:package-lock.json"), lock("committed", "2.0.0"));
+	assert.equal(fork.git("diff", "--name-only", "HEAD^", "HEAD"), [...imported, "package-lock.json"].join("\n"));
+	assert.equal(fork.git("status", "--porcelain"), "");
 });

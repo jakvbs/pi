@@ -1,4 +1,5 @@
-// What regenerating the root package-lock.json takes. scripts/fork-deleted.mjs does it after a merge of upstream/main.
+// What regenerating the root package-lock.json takes, shared by the two scripts that do it: scripts/fork-deleted.mjs
+// after a merge of upstream/main and extensions/upstream.mjs after an import into an app that is an npm workspace.
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -19,12 +20,12 @@ export function regenerateLockfile(root) {
 }
 
 /**
- * Pins every workspace's dependencies on workspace packages to the versions those packages have, stages the changed
- * package.json files and returns one line per changed pin. A workspace only the fork has (apps/web) keeps its pins
- * when upstream releases, and npm would then install those packages from the registry instead of linking the
- * workspaces.
+ * Pins the dependencies on workspace packages to the versions those packages have, in every workspace's package.json
+ * or in `only`, stages the changed files and returns one line per changed pin. A workspace only the fork has
+ * (apps/web) keeps its pins when upstream releases, and an import can bring the pins of a pi release the fork does
+ * not have; npm would then install those packages from the registry instead of linking the workspaces.
  */
-export function pinWorkspaceVersions(root) {
+export function pinWorkspaceVersions(root, only) {
 	const workspaces = execFileSync("git", ["ls-files", "-z", "--", ...manifests], { cwd: root, encoding: "utf8" })
 		.split("\0")
 		.filter(Boolean)
@@ -35,6 +36,7 @@ export function pinWorkspaceVersions(root) {
 	const versions = new Map(workspaces.map(({ manifest }) => [manifest.name, manifest.version]));
 	const pinned = [];
 	for (const { file, text, manifest } of workspaces) {
+		if (only !== undefined && file !== only) continue;
 		const before = pinned.length;
 		for (const section of ["dependencies", "devDependencies", "optionalDependencies"]) {
 			for (const [name, pin] of Object.entries(manifest[section] ?? {})) {

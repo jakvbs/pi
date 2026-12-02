@@ -2,12 +2,16 @@
 // Fetches, imports and records the upstream and reference repositories that extensions/*/UPSTREAM and apps/*/UPSTREAM name.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { lockfile, manifests, pinWorkspaceVersions, regenerateLockfile } from "../scripts/root-lockfile.mjs";
 
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+// What the pre-commit hook asks before it takes a commit with the root lockfile.
+const lockfileCheck = fileURLToPath(new URL("../scripts/check-lockfile-commit.mjs", import.meta.url));
 
 const usage = `Usage:
   node extensions/upstream.mjs status
@@ -18,7 +22,11 @@ const usage = `Usage:
 
 status  fetches every [upstream] and [reference] section into refs/extensions/ and lists the new commits.
 import  squashes the fetched [upstream] changes into one commit together with UPSTREAM.
-record  writes the fetched commit to UPSTREAM and commits it with any staged import changes in <name>.`;
+record  writes the fetched commit to UPSTREAM and commits it with any staged import changes in <name>.
+
+When the import changed the package.json of an npm workspace (apps/web), import and record also refresh the root
+package-lock.json with npm install --package-lock-only --ignore-scripts and commit it with the import. A commit with
+the lockfile needs PI_ALLOW_LOCKFILE_CHANGE=1; without it the import stays staged for record.`;
 
 const { values, positionals } = parseArgs({
 	allowPositionals: true,
@@ -140,11 +148,15 @@ function record(current, body, skipped = new Set()) {
 		return;
 	}
 	git(["add", "--", file]);
+	const manifest = `${dir}/package.json`;
+	// The root lockfile has an entry for each npm workspace, so it follows a workspace's package.json that the import changed.
+	const refresh = isWorkspace(dir) && !unchanged(["--cached", "HEAD", "--", manifest]);
 	const staged = git(["diff", "--cached", "--name-only"]).split("\n").filter(Boolean);
-	const outside = staged.filter((entry) => entry !== dir && !entry.startsWith(`${dir}/`));
+	const outside = staged.filter((entry) => entry !== dir && !entry.startsWith(`${dir}/`) && !(refresh && entry === lockfile));
 	if (outside.length > 0) {
 		fail(`staged changes outside ${dir} (${outside.join(", ")}); commit or unstage them first`);
 	}
+	if (refresh) refreshLockfile(current.name, manifest, body);
 	const range = from && from !== head ? `${short(from)}..${short(head)}` : short(head);
 	const subject = `chore(${scope}): import ${current.name} upstream ${range}`;
 	const summary = upstreamSummary(current, from, head, skipped);
@@ -155,6 +167,58 @@ function record(current, body, skipped = new Set()) {
 	});
 	// Writing the same commit again is a no-op, so a rerun after a failed hook commits the staged import and UPSTREAM.
 	if (commit.status !== 0) fail("git commit failed; fix the cause and run record again");
+}
+
+/**
+ * Rebuilds the root lockfile for the staged `manifest` of a workspace and stages it with the import. It is rebuilt
+ * from the committed lockfile on every run, so a lockfile that an earlier run left staged is only kept when it is
+ * what npm builds again. Fails, with the import still staged, when a file npm reads has other changes, when npm
+ * fails, and when the pre-commit hook would refuse the lockfile.
+ */
+function refreshLockfile(name, manifest, body) {
+	const rerun = `node extensions/upstream.mjs record ${name}${body ? " with the same -m" : ""}`;
+	// npm reads these from the working tree. Staged changes outside the app were refused before, so what is left to
+	// refuse are unstaged and untracked ones: they are not part of the import.
+	const dirty = git(["status", "--porcelain", "--untracked-files=all", "--", lockfile, ...manifests])
+		.split("\n")
+		.filter((line) => line && line[1] !== " ");
+	if (dirty.length > 0) {
+		fail(
+			`${lockfile} is built from these files, which have unstaged changes:\n${dirty.join("\n")}\nThe import is staged. Stage what belongs to it, commit or discard the rest, then run ${rerun}.`,
+		);
+	}
+	// The fork's packages are linked, not installed: a pin of a pi release the fork does not have would add registry
+	// copies of them to the lockfile.
+	const pinned = pinWorkspaceVersions(root, manifest);
+	if (pinned.length > 0) console.log(`Pinned workspace packages to the versions they have:\n  ${pinned.join("\n  ")}`);
+	git(["restore", "--source=HEAD", "--worktree", "--", lockfile]);
+	if (!regenerateLockfile(root)) {
+		// Back to the index, which holds what the lockfile was: nothing npm wrote before it failed stays.
+		git(["checkout", "--quiet", "--", lockfile]);
+		fail(`npm install failed: ${lockfile} is as it was and the import is staged.\nFix the cause, then run ${rerun}.`);
+	}
+	if (unchanged(["--cached", "HEAD", "--", lockfile])) {
+		git(["add", "--", lockfile]);
+	} else if (!unchanged(["--", lockfile])) {
+		git(["checkout", "--quiet", "--", lockfile]);
+		fail(
+			`the staged ${lockfile} is not what npm install builds from the committed one and ${manifest}; commit or unstage it, then run ${rerun}`,
+		);
+	}
+	if (unchanged(["--cached", "HEAD", "--", lockfile])) return;
+	console.log(`Refreshed ${lockfile} for ${manifest} with npm install.`);
+	if (spawnSync(process.execPath, [lockfileCheck], { cwd: root, stdio: "ignore" }).status !== 0) {
+		fail(
+			`The import is staged with the refreshed ${lockfile}. The pre-commit hook takes a lockfile change only as reviewed code, with PI_ALLOW_LOCKFILE_CHANGE=1.\nReview git diff --cached -- ${lockfile}, then run PI_ALLOW_LOCKFILE_CHANGE=1 ${rerun}.`,
+		);
+	}
+}
+
+/** Whether `dir` is an npm workspace of the root package.json: `workspaces` names it or every directory beside it. */
+function isWorkspace(dir) {
+	const file = join(root, "package.json");
+	const workspaces = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")).workspaces ?? []) : [];
+	return workspaces.includes(dir) || workspaces.includes(`${dirname(dir)}/*`);
 }
 
 /** Builds the commit-body summary of upstream commits in `from..head`. */
@@ -320,6 +384,11 @@ function revParse(rev) {
 
 function isAncestor(ancestor, descendant) {
 	return spawnSync("git", ["merge-base", "--is-ancestor", ancestor, descendant], { cwd: root }).status === 0;
+}
+
+/** Whether `git diff` with `args` finds no difference. */
+function unchanged(args) {
+	return spawnSync("git", ["diff", "--quiet", ...args], { cwd: root }).status === 0;
 }
 
 function short(sha) {
