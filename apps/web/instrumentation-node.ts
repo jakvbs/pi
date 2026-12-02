@@ -1,9 +1,15 @@
 import { configureHttpDispatcherFromSettings } from "@/lib/http-dispatcher";
 import { closeAllAgentEventStreams } from "@/lib/agent-event-stream";
+import { exitWithLauncher, ignoreClosedOutput } from "@/lib/server-process";
 
 const SDK = "@earendil-works/pi-coding-agent";
 
 export function registerNodeInstrumentation(): void {
+  // Before anything else: a dead stdout or stderr must not become an
+  // uncaughtException loop, and a server whose launcher is gone shuts down.
+  ignoreClosedOutput();
+  exitWithLauncher();
+
   // The pi CLI applies settings' `httpIdleTimeoutMs` to the same undici
   // body/header timeouts, so a Web UI session gets the timeout the user
   // configured. Without it the built-in five minutes aborts a provider stream

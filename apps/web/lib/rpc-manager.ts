@@ -41,6 +41,7 @@ import type {
 } from "./types";
 import { extensionUiTheme } from "./extension-ui-theme";
 import { createHeadlessCustomUiTui, DEFAULT_CUSTOM_UI_COLUMNS, type HeadlessCustomUiTui } from "./custom-ui-terminal";
+import { rememberWebCards, resolveWebCards, WebPluginHost, type WebCard } from "./web-plugins";
 import {
   createSubagentExtension,
   preferPiWebSubagentExtension,
@@ -172,6 +173,13 @@ type ExtensionCommandContextActionsLike = {
 };
 
 type AgentSessionWrapperOptions = {
+  /**
+   * The web plugin host on this session's event bus (ADR 0008, lib/web-plugins.ts). Absent
+   * (a subagent the controller registers), the session has no cards and claims go unheard.
+   */
+  webPlugins?: WebPluginHost;
+  /** A normal session: its cards are what its folder's sessions read without a runtime draw with. */
+  rememberWebCards?: boolean;
   exactSystemPrompt?: () => string;
   chatOnly?: boolean;
   onAgentRunComplete?: AgentRunCompleteListener;
@@ -290,8 +298,10 @@ const COMMANDS_ALLOWED_DURING_SESSION_REPLACEMENT = new Set([
   "get_last_assistant_text",
   "get_tools",
   "get_commands",
+  "get_argument_completions",
   "extension_ui_response",
   "extension_ui_input",
+  "custom_ui_result",
 ]);
 
 export interface RpcSessionStartOptions {
@@ -306,6 +316,11 @@ const CODING_TOOL_NAMES = ["read", "bash", "powershell", "edit", "write", "grep"
 const SDK_DEFAULT_THINKING_LEVEL: ThinkingLevel = "medium";
 
 const CUSTOM_UI_KEYBINDINGS = new TuiKeybindingsManager(TUI_KEYBINDINGS);
+
+// `ctx.mode` for extensions. pi's docs tell authors to guard `custom()` with
+// `ctx.mode === "tui"`, and pi's RPC mode answers `custom()` with nothing; this
+// page renders it, so extensions are told they run in the TUI.
+const EXTENSION_MODE = "tui" as const;
 
 // Tools that belong to the session, not to a branch of it: pi-web's subagent tools, which the
 // built-in subagent setting switches on for the whole session. Navigation keeps them although
@@ -374,6 +389,12 @@ export class AgentSessionWrapper {
   private pendingUiResponses = new Map<string, PendingUiResponse>();
   private pendingUiRequests = new Map<string, AgentEvent>();
   private activeCustomUis = new Map<string, ActiveCustomUi>();
+  private readonly webPlugins?: WebPluginHost;
+  private readonly rememberWebCardsForCwd: boolean;
+  /** The custom request whose factory runs right now: a claim emitted from it is for that request. */
+  private claimingCustomUiId: string | null = null;
+  /** Custom requests a web card answers (ADR 0008): request id → the tool call it belongs to. */
+  private claimedCustomUis = new Map<string, string>();
   private extensionUiAbortController = new AbortController();
   private extensionStatuses = new Map<string, string>();
   private extensionWidgets = new Map<string, ExtensionWidgetItem>();
@@ -455,6 +476,9 @@ export class AgentSessionWrapper {
   ) {
     this.exactSystemPrompt = options.exactSystemPrompt;
     this.chatOnly = options.chatOnly ?? false;
+    this.webPlugins = options.webPlugins;
+    this.rememberWebCardsForCwd = options.rememberWebCards === true;
+    this.webPlugins?.onClaim((toolCallId) => this.claimCustomUiForWebCard(toolCallId));
     this.onAgentRunComplete = options.onAgentRunComplete;
     this.onDirectTurnSettled = options.onDirectTurnSettled;
     this.suppressCompletionNotifications = options.suppressCompletionNotifications ?? false;
@@ -1057,14 +1081,14 @@ export class AgentSessionWrapper {
       if (typeof this.inner.bindExtensions === "function") {
         const bindExtensions = this.inner.bindExtensions as (bindings: {
           uiContext?: ExtensionUiContextLike;
-          mode?: "rpc";
+          mode?: typeof EXTENSION_MODE;
           commandContextActions?: ExtensionCommandContextActionsLike;
           shutdownHandler?: () => void;
           onError?: (error: { extensionPath: string; event: string; error: string }) => void;
         }) => Promise<void>;
         await bindExtensions.call(this.inner, {
           uiContext,
-          mode: "rpc",
+          mode: EXTENSION_MODE,
           commandContextActions: this.createExtensionCommandContextActions(),
           shutdownHandler: () => {
             this.extensionShutdownRequested = true;
@@ -1078,12 +1102,13 @@ export class AgentSessionWrapper {
           }),
         });
       } else {
-        this.inner.extensionRunner.setUIContext?.(uiContext, "rpc");
+        this.inner.extensionRunner.setUIContext?.(uiContext, EXTENSION_MODE);
       }
       // Not on a closing wrapper: what it would write lands in a session being shut down,
       // perhaps after a replacement took the file.
       if (this._alive && !this.closing) await this.afterSessionStart?.();
       this.extensionsBound = true;
+      this.rememberCwdWebCards();
       console.log(`[pi-web] session_start dispatched to extensions for session ${this.inner.sessionId}`);
     })().catch((err) => {
       this.extensionBindingError = err;
@@ -1144,7 +1169,8 @@ export class AgentSessionWrapper {
     return type === "prompt"
       || type === "steer"
       || type === "follow_up"
-      || type === "get_commands";
+      || type === "get_commands"
+      || type === "get_argument_completions";
   }
 
   private async withFinalIdleReset<T>(operation: () => Promise<T>): Promise<T> {
@@ -1947,6 +1973,17 @@ export class AgentSessionWrapper {
         }));
       }
 
+      case "get_argument_completions": {
+        const name = command.name;
+        const prefix = command.prefix;
+        if (typeof name !== "string" || typeof prefix !== "string") {
+          throw new Error("name and prefix must be strings");
+        }
+        const registered = this.inner.extensionRunner.getCommand(name);
+        const getCompletions = registered?.getArgumentCompletions;
+        return getCompletions ? await getCompletions(prefix) : null;
+      }
+
       case "get_commands": {
         const commands: SlashCommandInfo[] = [];
         for (const registered of this.inner.extensionRunner.getRegisteredCommands()) {
@@ -1999,8 +2036,9 @@ export class AgentSessionWrapper {
         // pi rebuilds from the tools active before, then extensions adjust them as they start
         // again; carry that result so a tool one switched off during reload stays off.
         this.setActiveToolSelection(activeToolNames);
+        this.rememberCwdWebCards();
         if (typeof this.inner.bindExtensions !== "function") {
-          this.inner.extensionRunner.setUIContext?.(this.createExtensionUiContext(), "rpc");
+          this.inner.extensionRunner.setUIContext?.(this.createExtensionUiContext(), EXTENSION_MODE);
         }
         invalidateModelsCache();
         // /reload is how an edited extension is picked up; the provider lists' runtime follows.
@@ -2020,6 +2058,11 @@ export class AgentSessionWrapper {
 
       case "extension_ui_input": {
         this.handleExtensionUiInput(command.id as string, command.data as string);
+        return null;
+      }
+
+      case "custom_ui_result": {
+        this.settleClaimedCustomUi(command.id, command.value);
         return null;
       }
 
@@ -2479,14 +2522,55 @@ export class AgentSessionWrapper {
     } catch (error) {
       lines = [`Extension custom UI render failed: ${error instanceof Error ? error.message : String(error)}`];
     }
+    // A claimed request still renders: its lines are the page's fallback when the card fails.
+    const claimedBy = this.claimedCustomUis.get(id);
     const event = {
       type: "extension_ui_request",
       id,
       method: "custom",
       lines,
+      ...(claimedBy ? { webCard: { toolCallId: claimedBy } } : {}),
     } as ExtensionUiRequest as AgentEvent;
     this.pendingUiRequests.set(id, event);
     this.emit(event);
+  }
+
+  /**
+   * The cards this session has (ADR 0008): its extensions' registrations for the tools pi
+   * registered, each read from that tool's own folder.
+   */
+  getWebCards(): Map<string, WebCard> {
+    if (!this.webPlugins) return new Map();
+    return resolveWebCards(this.webPlugins.getRegistrations(), this.inner.getAllTools());
+  }
+
+  private rememberCwdWebCards(): void {
+    if (!this.rememberWebCardsForCwd || !this._alive) return;
+    try {
+      rememberWebCards(this.cwd, this.getWebCards());
+    } catch (error) {
+      console.warn(`[pi-web] session ${this.sessionId}: could not list web cards:`, error instanceof Error ? error.message : error);
+    }
+  }
+
+  /**
+   * `pi-web/v1/claim-ui` from inside a custom factory: the request being opened is answered
+   * by the card of the running call it names, if that call's tool has a card here. pi's bus
+   * delivers synchronously, so the factory pi-web is calling right now is the one that sent it.
+   */
+  private claimCustomUiForWebCard(toolCallId: string): void {
+    const id = this.claimingCustomUiId;
+    if (!id) return;
+    const active = this.activeToolEvents.get(toolCallId);
+    const toolName = (active?.start as { toolName?: unknown } | undefined)?.toolName;
+    if (typeof toolName !== "string" || !this.getWebCards().has(toolName)) return;
+    this.claimedCustomUis.set(id, toolCallId);
+  }
+
+  /** A card's `done(value)`: only a claimed request that is still open takes it. */
+  private settleClaimedCustomUi(id: unknown, value: unknown): void {
+    if (typeof id !== "string" || !this.claimedCustomUis.has(id) || !this.activeCustomUis.has(id)) return;
+    this.closeCustomUi(id, value);
   }
 
   private closeCustomUi(id: string, value: unknown): void {
@@ -2495,6 +2579,7 @@ export class AgentSessionWrapper {
     custom.settled = true;
     this.activeCustomUis.delete(id);
     this.pendingUiRequests.delete(id);
+    this.claimedCustomUis.delete(id);
     try {
       custom.component.dispose?.();
     } catch {
@@ -2552,6 +2637,7 @@ export class AgentSessionWrapper {
       const finish = (value: T) => {
         if (completed) return;
         completed = true;
+        this.claimedCustomUis.delete(id);
         stopSignal.removeEventListener("abort", onStop);
         if (stopSignal.aborted) reject(stopSignal.reason);
         else resolve(value);
@@ -2567,7 +2653,16 @@ export class AgentSessionWrapper {
       stopSignal.addEventListener("abort", onStop, { once: true });
 
       Promise.resolve()
-        .then(() => completed ? undefined : factory(tui, extensionUiTheme(), CUSTOM_UI_KEYBINDINGS, done))
+        .then(() => {
+          if (completed) return undefined;
+          // A web card's claim is emitted from the factory's synchronous part (ADR 0008).
+          this.claimingCustomUiId = id;
+          try {
+            return factory(tui, extensionUiTheme(), CUSTOM_UI_KEYBINDINGS, done);
+          } finally {
+            this.claimingCustomUiId = null;
+          }
+        })
         .then((component) => {
           if (completed) {
             try {
@@ -2828,10 +2923,11 @@ export class AgentSessionWrapper {
         this.syncProjectTrust();
         await this.inner.reload({
           beforeSessionStart: () => {
-            this.inner.extensionRunner.setUIContext?.(this.createExtensionUiContext(), "rpc");
+            this.inner.extensionRunner.setUIContext?.(this.createExtensionUiContext(), EXTENSION_MODE);
           },
         });
         this.reportReloadIssues();
+        this.rememberCwdWebCards();
         // As the `reload` command: the provider lists' runtime follows.
         invalidateModelRuntimeWithExtensions();
       },
@@ -3683,9 +3779,11 @@ export async function startRpcSession(
       llamaCppExtension,
       ...(skillsBinding?.loaderOptions.extensionFactories ?? []),
     ];
-    // The memory panel subscribes before the extensions load: they publish from session_start on.
+    // The memory panel and the web plugin host (ADR 0008) subscribe before the extensions load:
+    // they publish from session_start on, and register their cards as they load.
     const eventBus = createEventBus();
     const memoryStatus = watchMemoryStatus(eventBus);
+    const webPlugins = new WebPluginHost(eventBus);
     const services = await createAgentSessionServices({
       cwd: sessionCwd,
       agentDir,
@@ -3842,6 +3940,7 @@ export async function startRpcSession(
     exactSystemPromptRef.current = exactSystemPrompt;
     const startupIssues = collectStartupIssues({
       diagnostics: services.diagnostics,
+      modelsJsonError: services.modelRuntime.getError(),
       extensions: services.resourceLoader.getExtensions(),
     });
     for (const issue of startupIssues) console.warn(`[pi-web] session ${inner.sessionId}: ${issue.message}`);
@@ -3876,6 +3975,8 @@ export async function startRpcSession(
       }
       : undefined;
     const wrapper = new AgentSessionWrapper(inner, {
+      webPlugins,
+      rememberWebCards: !chatOnly && !subagentResources && !isSideChat,
       exactSystemPrompt,
       chatOnly,
       onAgentRunComplete: (completedSessionId, sessionName) => {

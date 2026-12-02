@@ -1,7 +1,7 @@
 [upstream]
 	url = https://github.com/agegr/pi-web
 	branch = main
-	commit = 7b77aa1a01a74597280dd5bbc9221195411bddf4
+	commit = 63245234983ead148db63e27c6a67b85a0871de1
 	exclude = .github
 	exclude = demo
 	exclude = e2e
@@ -58,3 +58,4 @@
 	exclude = lib/i18n/messages/zh-CN.ts
 	exclude = lib/i18n/messages/zh-TW.ts
 	exclude = docs/i18n.md
+	exclude = lib/i18n/messages/ko.ts

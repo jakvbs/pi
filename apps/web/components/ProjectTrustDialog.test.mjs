@@ -57,7 +57,7 @@ function view(props) {
 
 test("while the status loads it says so, and Trust waits for it", () => {
   const html = render(h(ProjectTrustDialog, { cwd: "/repo", busy: false, error: null, onCancel() {}, onConfirm() {} }));
-  assert.match(html, /role="dialog" aria-modal="true" aria-labelledby="project-trust-title" aria-describedby="project-trust-description" tabindex="-1" class="project-trust-dialog"/);
+  assert.match(html, /role="dialog" aria-modal="true" aria-labelledby="project-trust-title" aria-describedby="project-trust-description" tabindex="-1" class="project-trust-dialog motion-open-dialog"/);
   assert.match(html, /<p id="project-trust-status" role="status" class="project-trust-status">Reading this project&#x27;s trust…<\/p>/);
   assert.match(html, /<button type="button" class="project-trust-button is-primary" disabled="" aria-describedby="project-trust-status">Trust project<\/button>/);
   assert.match(html, /<button type="button" class="project-trust-button">Cancel<\/button>/);

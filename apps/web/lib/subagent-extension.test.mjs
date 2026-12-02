@@ -409,7 +409,7 @@ test("an isolated run's result says where its worktree was as the result was rec
   assert.equal(subagentFinalText(isolated({ result: undefined })), `Subagent child-session completed without text output.\n\n${removed}`);
   assert.equal(
     subagentFinalText(isolated({ status: "failed", error: "provider down", result: "half" })),
-    `Subagent child-session failed: provider down\n\n${removed}\n\nPartial output:\n\nhalf`,
+    `Subagent child-session failed: provider down\n\n${removed}\n\nOutput before the failure:\n\nhalf`,
   );
   assert.equal(
     subagentFinalText(isolated({ status: "aborted", result: undefined, worktreeExists: true, worktreeCleanupError: dirty })),
@@ -464,7 +464,7 @@ test("foreground Agent reports startup and execution failures as tool errors", a
   });
   const startup = await startFailureTools.get("Agent").execute(
     "tool-call",
-    { prompt: "task", description: "desc" },
+    { subagent_type: "explore", prompt: "task", description: "desc" },
     undefined,
     undefined,
     { sessionManager: { getSessionId: () => "parent-session" } },
@@ -484,7 +484,7 @@ test("foreground Agent reports startup and execution failures as tool errors", a
   });
   const failure = await runFailureTools.get("Agent").execute(
     "tool-call",
-    { prompt: "task", description: "desc" },
+    { subagent_type: "explore", prompt: "task", description: "desc" },
     undefined,
     undefined,
     { sessionManager: { getSessionId: () => "parent-session" } },
@@ -530,7 +530,7 @@ test("background Agent returns immediately and delegates one completion notifica
   });
   const result = await tools.get("Agent").execute(
     "tool-call",
-    { prompt: "task", description: "desc", run_in_background: true },
+    { subagent_type: "explore", prompt: "task", description: "desc", run_in_background: true },
     undefined,
     undefined,
     { sessionManager: { getSessionId: () => "parent-session" } },
