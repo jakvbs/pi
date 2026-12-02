@@ -246,8 +246,9 @@ describe("AgentSessionRuntime characterization", () => {
 		await runtime.switchSession(original.getSessionFile()!, { cwdOverride: cwd });
 		await runtime.fork(runtime.session.sessionManager.getLeafId()!, { position: "at" });
 
-		expect(runtime.cwd).toBe(realpathSync(cwd));
-		expect(runtime.session.sessionManager.getHeader()?.cwd).toBe(realpathSync(cwd));
+		// Both sides resolved, as below: tmpdir() is a symlink on macOS and pi keeps the cwd as given.
+		expect(realpathSync(runtime.cwd)).toBe(realpathSync(cwd));
+		expect(realpathSync(runtime.session.sessionManager.getHeader()!.cwd)).toBe(realpathSync(cwd));
 	});
 
 	// #11060
