@@ -1,4 +1,10 @@
 export {
+	BACKGROUND_TASK_TOOL_NAME,
+	type BackgroundTaskToolDetails,
+	type BackgroundTaskToolInput,
+	createBackgroundTaskToolDefinition,
+} from "./background-task.ts";
+export {
 	type BashOperations,
 	type BashSpawnContext,
 	type BashSpawnHook,

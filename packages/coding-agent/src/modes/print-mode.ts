@@ -112,6 +112,19 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 			await session.prompt(message);
 		}
 
+		// A background command's exit starts a turn that reports it, so the final answer covers it.
+		// Disposing now would kill it.
+		while (session.backgroundTasks.hasRunning()) {
+			await new Promise<void>((resolve) => {
+				const unsubscribe = session.backgroundTasks.subscribe((event) => {
+					if (event.kind !== "finished") return;
+					unsubscribe();
+					resolve();
+				});
+			});
+			await session.waitForIdle();
+		}
+
 		const state = session.state;
 		const lastMessage = state.messages[state.messages.length - 1];
 

@@ -61,6 +61,7 @@ import { processImage } from "../utils/image-process.ts";
 import { sleep } from "../utils/sleep.ts";
 import { normalizeToolResultImages } from "../utils/tool-result-images.ts";
 import { formatNoApiKeyFoundMessage, formatNoModelSelectedMessage } from "./auth-guidance.ts";
+import { type BackgroundTaskEvent, BackgroundTaskManager, formatBackgroundTask } from "./background-tasks.ts";
 import { type BashResult, executeBashWithOperations, limitBashResult } from "./bash-executor.ts";
 import type { CacheWarmer, CacheWarmingStatus } from "./cache-warmer.ts";
 import {
@@ -145,7 +146,11 @@ import {
 } from "./system-prompt.ts";
 import { createToolNameMatcher } from "./tool-name-matcher.ts";
 import { type BashOperations, createLocalBashOperations } from "./tools/bash.ts";
-import { createAllToolDefinitions } from "./tools/index.ts";
+import {
+	BACKGROUND_TASK_TOOL_NAME,
+	createAllToolDefinitions,
+	createBackgroundTaskToolDefinition,
+} from "./tools/index.ts";
 import { limitContextText, toolOutputBudgetBytes, toolOutputMaxBytes } from "./tools/output-limit.ts";
 import { createToolDefinitionFromAgentTool } from "./tools/tool-definition-wrapper.ts";
 import { addUsageToTotals, combineUsage, createUsageTotals } from "./usage-totals.ts";
@@ -460,6 +465,8 @@ export class AgentSession {
 
 	// Bash execution state
 	private readonly _bashAbortControllers = new Set<AbortController>();
+	/** Commands the shell tools moved to the background. Outlives reloads; disposal kills them. */
+	private readonly _backgroundTasks = new BackgroundTaskManager();
 	private _pendingBashMessages: BashExecutionMessage[] = [];
 
 	// Extension system
@@ -551,6 +558,7 @@ export class AgentSession {
 		// Always subscribe to agent events for internal handling
 		// (session persistence, extensions, auto-compaction, retry logic)
 		this._unsubscribeAgent = this.agent.subscribe(this._handleAgentEvent);
+		this._backgroundTasks.subscribe(this._handleBackgroundTaskEvent);
 		this._installAgentToolHooks();
 		this._installAgentNextTurnRefresh();
 		this._installAgentRequestProjection();
@@ -568,6 +576,36 @@ export class AgentSession {
 	get modelRuntime(): ModelRuntime {
 		return this._modelRuntime;
 	}
+
+	/** Commands of this session running in the background, for hosts that show or stop them. */
+	get backgroundTasks(): BackgroundTaskManager {
+		return this._backgroundTasks;
+	}
+
+	/**
+	 * Activate `background_task` when a command first moves to the background, and wake the agent when
+	 * one exits by itself, so it never has to poll for it.
+	 */
+	private _handleBackgroundTaskEvent = (event: BackgroundTaskEvent): void => {
+		if (event.kind === "started") {
+			const active = this.getActiveToolNames();
+			if (this._toolRegistry.has(BACKGROUND_TASK_TOOL_NAME) && !active.includes(BACKGROUND_TASK_TOOL_NAME)) {
+				this.setActiveToolsByName([...active, BACKGROUND_TASK_TOOL_NAME]);
+			}
+			return;
+		}
+		if (event.cause !== "exited") return;
+		const message = {
+			customType: BACKGROUND_TASK_TOOL_NAME,
+			content: `Background task ${event.task.id} ended.\n\n${formatBackgroundTask(event.task)}`,
+			display: true,
+			details: event.task,
+		};
+		this.sendCustomMessage(message, { triggerTurn: true, deliverAs: "followUp" }).catch(() => {
+			// The run could not start, for example without a model: keep the report in the session.
+			this.sendCustomMessage(message).catch(() => {});
+		});
+	};
 
 	private async _getRequiredRequestAuth(
 		model: Model<any>,
@@ -1506,6 +1544,7 @@ export class AgentSession {
 	 */
 	dispose(): void {
 		try {
+			this._backgroundTasks.dispose();
 			this.abortRetry();
 			this.abortCompaction();
 			this.abortBranchSummary();
@@ -1652,6 +1691,8 @@ export class AgentSession {
 	/** Whether `--tools` and `--exclude-tools` keep the tool registered. */
 	private _isAllowedTool(name: string): boolean {
 		if (this._excludedTools?.(name)) return false;
+		// It serves the shell tools, so it comes with them unless excluded by name.
+		if (name === BACKGROUND_TASK_TOOL_NAME) return this._isAllowedTool("bash") || this._isAllowedTool("powershell");
 		return !this._allowedTools || this._allowedTools(name);
 	}
 
@@ -3767,14 +3808,22 @@ export class AgentSession {
 						createToolDefinitionFromAgentTool(tool),
 					]),
 				)
-			: createAllToolDefinitions(this._cwd, {
-					read: { autoResizeImages, maxOutputTokens },
-					bash: { commandPrefix: shellCommandPrefix, shellPath, maxOutputTokens },
-					powershell: { maxOutputTokens },
-					grep: { maxOutputTokens },
-					find: { maxOutputTokens },
-					ls: { maxOutputTokens },
-				});
+			: {
+					...createAllToolDefinitions(this._cwd, {
+						read: { autoResizeImages, maxOutputTokens },
+						bash: {
+							commandPrefix: shellCommandPrefix,
+							shellPath,
+							maxOutputTokens,
+							backgroundTasks: this._backgroundTasks,
+						},
+						powershell: { maxOutputTokens, backgroundTasks: this._backgroundTasks },
+						grep: { maxOutputTokens },
+						find: { maxOutputTokens },
+						ls: { maxOutputTokens },
+					}),
+					[BACKGROUND_TASK_TOOL_NAME]: createBackgroundTaskToolDefinition(this._backgroundTasks),
+				};
 
 		this._baseToolDefinitions = new Map(
 			Object.entries(baseToolDefinitions).map(([name, tool]) => [name, tool as ToolDefinition]),

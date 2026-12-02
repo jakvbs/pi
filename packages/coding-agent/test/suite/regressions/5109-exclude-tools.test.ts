@@ -69,7 +69,7 @@ describe("regression #5109: exclude tools", () => {
 		try {
 			await harness.session.bindExtensions({});
 
-			expect(toolNames(harness.session.getAllTools())).toEqual(["bash"]);
+			expect(toolNames(harness.session.getAllTools())).toEqual(["background_task", "bash"]);
 			expect(harness.session.getActiveToolNames()).toEqual(["bash"]);
 			expect(harness.session.systemPrompt).toContain("- bash:");
 			expect(harness.session.systemPrompt).not.toContain("- read:");

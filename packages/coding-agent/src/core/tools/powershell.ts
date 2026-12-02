@@ -36,7 +36,10 @@ export type PowerShellToolDetails = BashToolDetails;
 export type PowerShellToolInput = BashToolInput;
 
 export interface PowerShellToolOptions
-	extends Pick<BashToolOptions, "operations" | "exposeSessionEnvironment" | "spawnHook" | "maxOutputTokens"> {}
+	extends Pick<
+		BashToolOptions,
+		"operations" | "exposeSessionEnvironment" | "spawnHook" | "maxOutputTokens" | "backgroundTasks"
+	> {}
 
 export function createLocalPowerShellOperations(): PowerShellOperations {
 	return {

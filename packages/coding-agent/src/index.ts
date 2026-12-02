@@ -22,6 +22,18 @@ export {
 	type SessionStats,
 } from "./core/agent-session.ts";
 export { readStoredCredential } from "./core/auth-storage.ts";
+export {
+	type BackgroundTaskCompletion,
+	type BackgroundTaskEndCause,
+	type BackgroundTaskEvent,
+	type BackgroundTaskHandle,
+	type BackgroundTaskListener,
+	BackgroundTaskManager,
+	type BackgroundTaskRegistration,
+	type BackgroundTaskSnapshot,
+	type BackgroundTaskStatus,
+	formatBackgroundTask,
+} from "./core/background-tasks.ts";
 export type { CacheWarmingDecision, CacheWarmingStatus } from "./core/cache-warmer.ts";
 // Compaction
 export {
@@ -339,12 +351,16 @@ export { createSyntheticSourceInfo } from "./core/source-info.ts";
 export { type EditDiffResult, generateDiffString, generateUnifiedPatch } from "./core/tools/edit-diff.ts";
 // Tools
 export {
+	BACKGROUND_TASK_TOOL_NAME,
+	type BackgroundTaskToolDetails,
+	type BackgroundTaskToolInput,
 	type BashOperations,
 	type BashSpawnContext,
 	type BashSpawnHook,
 	type BashToolDetails,
 	type BashToolInput,
 	type BashToolOptions,
+	createBackgroundTaskToolDefinition,
 	createBashToolDefinition,
 	createEditToolDefinition,
 	createFindToolDefinition,
@@ -480,5 +496,6 @@ export { parseFrontmatter, stripFrontmatter } from "./utils/frontmatter.ts";
 export { convertToPng } from "./utils/image-convert.ts";
 export { formatDimensionNote, type ResizedImage, resizeImage } from "./utils/image-resize.ts";
 export { detectSupportedImageMimeTypeFromFile } from "./utils/mime.ts";
+export { type ProcessTreeMetrics, sampleProcessTree } from "./utils/process-tree.ts";
 // Shell utilities
 export { getPowerShellConfig, getShellConfig, SHELL_COMMAND_ENV_VAR, type ShellConfig } from "./utils/shell.ts";

@@ -57,8 +57,9 @@ test("a side chat is the parent's session without edit, write and the tools of e
   const { session } = await startSide(t, parentSession(dirs, ["read", "bash", "edit", "write"]));
 
   assert.deepEqual(session.inner.getActiveToolNames(), ["read", "bash"]);
-  // Registered is what the Tools panel lists: only these, not the rest of SIDE_TOOLS.
-  assert.deepEqual(session.inner.getAllTools().map((item) => item.name), ["read", "bash"]);
+  // Registered is what the Tools panel lists: only these, not the rest of SIDE_TOOLS. pi admits
+  // `background_task` with the shell; it stays inactive until a command moves to the background.
+  assert.deepEqual(session.inner.getAllTools().map((item) => item.name), ["read", "bash", "background_task"]);
   // Everything else stays: extensions loaded, AGENTS.md and skills in the prompt.
   assert.ok(session.inner.resourceLoader.getExtensions().extensions.some((extension) => extension.commands.has("ext-cmd")));
   const prompt = session.inner.systemPrompt;

@@ -1,5 +1,7 @@
 import type { AssistantMessage, ImageContent } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { type BackgroundTaskCompletion, BackgroundTaskManager } from "../src/core/background-tasks.ts";
+import { OutputAccumulator } from "../src/core/tools/output-accumulator.ts";
 import type { SessionShutdownEvent } from "../src/index.ts";
 import { runPrintMode } from "../src/modes/print-mode.ts";
 
@@ -19,6 +21,8 @@ type FakeSession = {
 	subscribe: ReturnType<typeof vi.fn>;
 	prompt: ReturnType<typeof vi.fn>;
 	reload: ReturnType<typeof vi.fn>;
+	backgroundTasks: BackgroundTaskManager;
+	waitForIdle: () => Promise<void>;
 };
 
 type FakeRuntimeHost = {
@@ -72,6 +76,8 @@ function createRuntimeHost(assistantMessage: AssistantMessage): FakeRuntimeHost 
 		subscribe: vi.fn(() => () => {}),
 		prompt: vi.fn(async () => {}),
 		reload: vi.fn(async () => {}),
+		backgroundTasks: new BackgroundTaskManager(),
+		waitForIdle: async () => {},
 	};
 
 	return {
@@ -91,6 +97,36 @@ afterEach(() => {
 });
 
 describe("runPrintMode", () => {
+	it("waits for background commands before it disposes the session", async () => {
+		const runtimeHost = createRuntimeHost(createAssistantMessage({ text: "done" }));
+		const { session } = runtimeHost;
+		let complete: (completion: BackgroundTaskCompletion) => void = () => {};
+		session.prompt.mockImplementation(async () => {
+			session.backgroundTasks.register({
+				command: "make",
+				cwd: "/p",
+				startedAt: Date.now(),
+				lastOutputAt: Date.now(),
+				output: new OutputAccumulator(),
+				abort: () => {},
+				completion: new Promise((resolve) => {
+					complete = resolve;
+				}),
+			});
+		});
+
+		const run = runPrintMode(runtimeHost as unknown as Parameters<typeof runPrintMode>[0], {
+			initialMessage: "Build",
+		});
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(runtimeHost.dispose).not.toHaveBeenCalled();
+
+		complete({ kind: "exited", exitCode: 0 });
+		expect(await run).toBe(0);
+		expect(runtimeHost.dispose).toHaveBeenCalledTimes(1);
+		expect((await session.backgroundTasks.list())[0]?.status).toBe("completed");
+	});
+
 	it("emits session_shutdown in text mode", async () => {
 		const runtimeHost = createRuntimeHost(createAssistantMessage({ text: "done" }));
 		const { session } = runtimeHost;

@@ -389,11 +389,13 @@ test("direct bash preserves execution controls and streaming callbacks", async (
   const signal = new AbortController().signal;
   let received;
   let streamed = "";
+  let spawnedPid;
   const operations = createProjectCommandBashOperations({
     baseEnvironment: HOST_ENVIRONMENT,
     localOperations: {
       async exec(command, cwd, options) {
         received = { command, cwd, options };
+        options.onSpawn?.(4242);
         options.onData(Buffer.from("streamed"));
         return { exitCode: 0 };
       },
@@ -404,6 +406,8 @@ test("direct bash preserves execution controls and streaming callbacks", async (
     onData: (chunk) => { streamed += chunk.toString(); },
     signal,
     timeout: 12,
+    // pi's background tasks sample and kill the shell's process tree by this pid.
+    onSpawn: (pid) => { spawnedPid = pid; },
   });
 
   assert.equal(received.command, "echo ready");
@@ -411,6 +415,7 @@ test("direct bash preserves execution controls and streaming callbacks", async (
   assert.equal(received.options.signal, signal);
   assert.equal(received.options.timeout, 12);
   assert.equal(streamed, "streamed");
+  assert.equal(spawnedPid, 4242);
 });
 
 test("Stop releases a command whose output a surviving process keeps open", async () => {
