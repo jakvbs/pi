@@ -454,3 +454,72 @@ test("discovers sessions through project directory symlinks", { skip: process.pl
   fs.symlinkSync(external, dir, "dir");
   assert.deepEqual(await listSessionsIncremental(), await sdkMetadata());
 });
+
+test("skips session files whose header lacks a non-empty string id or valid timestamp", async (t) => {
+  const { root, dir, write } = fixture(t);
+  const validPath = write("valid", [message("v1", "user", "hello")]);
+  const malformedCases = [
+    ["missing-timestamp", { type: "session", version: 3, id: "missing-ts", cwd: root }],
+    ["invalid-timestamp", { type: "session", version: 3, id: "invalid-ts", cwd: root, timestamp: "not-a-date" }],
+    ["non-string-timestamp", { type: "session", version: 3, id: "num-ts", cwd: root, timestamp: 1700000000000 }],
+    ["missing-id", { type: "session", version: 3, cwd: root, timestamp }],
+    ["empty-id", { type: "session", version: 3, id: "", cwd: root, timestamp }],
+    ["whitespace-id", { type: "session", version: 3, id: "   ", cwd: root, timestamp }],
+    ["non-string-id", { type: "session", version: 3, id: 42, cwd: root, timestamp }],
+  ];
+
+  const malformedPaths = malformedCases.map(([name, header]) => {
+    const filePath = join(dir, `${name}.jsonl`);
+    fs.writeFileSync(filePath, line(header) + line(message("m1", "user", name)));
+    return [name, filePath];
+  });
+
+  for (const [name, filePath] of malformedPaths) {
+    assert.equal(await scanSessionFileInfo(filePath), null, `scanSessionFileInfo skips ${name}`);
+  }
+  assert.equal((await scanSessionFileInfo(validPath))?.id, "valid");
+
+  const summary = await listSessionsIncremental({ deferDetails: true });
+  assert.deepEqual(summary.map((s) => s.id), ["valid"]);
+
+  const detailed = await listSessionsIncremental();
+  assert.deepEqual(detailed.map((s) => s.id), ["valid"]);
+
+  // Repeat scans and persisted index reload keep skipping malformed files cleanly.
+  assert.deepEqual((await listSessionsIncremental()).map((s) => s.id), ["valid"]);
+  assert.deepEqual((await listSessionsIncremental({ deferDetails: true })).map((s) => s.id), ["valid"]);
+  flushSessionScanIndexForTests();
+  resetSessionScanIndexForTests();
+  assert.deepEqual((await listSessionsIncremental()).map((s) => s.id), ["valid"]);
+
+  // A previously valid file rewritten with a malformed header is evicted from the cache.
+  const before = fs.statSync(validPath);
+  fs.writeFileSync(
+    validPath,
+    line({ type: "session", version: 3, id: "valid", cwd: root, timestamp: "not-a-date" })
+      + line(message("v1", "user", "hello"))
+      + line(message("v2", "assistant", "extra bytes to grow past previous size")),
+  );
+  const later = new Date(before.mtimeMs + 60_000);
+  fs.utimesSync(validPath, later, later);
+  assert.deepEqual(await listSessionsIncremental({ deferDetails: true }), []);
+  assert.deepEqual(await listSessionsIncremental(), []);
+});
+
+test("ignores out-of-range numeric message timestamps when computing modified", async (t) => {
+  const { write } = fixture(t);
+  const filePath = write("huge-ts", [
+    {
+      type: "message",
+      id: "m1",
+      parentId: null,
+      timestamp,
+      message: { role: "user", content: "hello", timestamp: 1e20 },
+    },
+  ]);
+
+  const scanned = await scanSessionFileInfo(filePath);
+  assert.ok(scanned);
+  assert.ok(Number.isFinite(scanned.modified.getTime()));
+  assert.equal(scanned.modified.toISOString(), timestamp);
+});

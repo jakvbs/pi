@@ -10,6 +10,7 @@ const { sessionPathKey } = await jiti.import("./session-path.ts");
 const {
   catalogFirstMessage,
   listAllSessions,
+  listSessionSummaries,
   mergeSessionLists,
   buildSessionContext,
   openSessionManager,
@@ -1123,4 +1124,65 @@ test("catalogFirstMessage keeps the row title, not the whole first prompt", () =
   // A pair straddling the cut is dropped whole rather than left half.
   const straddled = catalogFirstMessage("a".repeat(499) + "😀" + "b");
   assert.equal(straddled, "a".repeat(499));
+});
+
+test("listAllSessions and listSessionSummaries skip session files with malformed headers", async (t) => {
+  const agentDir = mkdtempSync(join(tmpdir(), "pi-web-malformed-header-"));
+  const projectDir = join(agentDir, "sessions", "project");
+  mkdirSync(projectDir, { recursive: true });
+  const validTimestamp = "2026-01-01T00:00:00.000Z";
+  const writeJsonl = (name, header, entries = []) => {
+    const filePath = join(projectDir, name);
+    writeFileSync(filePath, [header, ...entries].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+    return filePath;
+  };
+
+  writeJsonl(
+    "valid.jsonl",
+    { type: "session", version: 3, id: "valid-session", timestamp: validTimestamp, cwd: agentDir },
+    [userEntry("u1", null, "healthy session", validTimestamp)],
+  );
+  writeJsonl(
+    "missing-timestamp.jsonl",
+    { type: "session", version: 3, id: "no-ts", cwd: agentDir },
+    [userEntry("u1", null, "no timestamp")],
+  );
+  writeJsonl(
+    "invalid-timestamp.jsonl",
+    { type: "session", version: 3, id: "bad-ts", timestamp: "not-a-date", cwd: agentDir },
+    [userEntry("u1", null, "bad timestamp")],
+  );
+  writeJsonl(
+    "missing-id.jsonl",
+    { type: "session", version: 3, timestamp: validTimestamp, cwd: agentDir },
+    [userEntry("u1", null, "no id")],
+  );
+  writeJsonl(
+    "empty-id.jsonl",
+    { type: "session", version: 3, id: "", timestamp: validTimestamp, cwd: agentDir },
+    [userEntry("u1", null, "empty id")],
+  );
+  writeJsonl(
+    "non-string-id.jsonl",
+    { type: "session", version: 3, id: 123, timestamp: validTimestamp, cwd: agentDir },
+    [userEntry("u1", null, "numeric id")],
+  );
+
+  setTestAgentDir(t, agentDir);
+  scanner.resetSessionScanIndexForTests();
+  t.after(() => {
+    scanner.resetSessionScanIndexForTests();
+  });
+
+  const summaries = await listSessionSummaries();
+  assert.deepEqual(summaries.map((session) => session.id), ["valid-session"]);
+  assert.equal(summaries[0].created, validTimestamp);
+
+  const sessions = await listAllSessions({ force: true });
+  assert.deepEqual(sessions.map((session) => session.id), ["valid-session"]);
+  assert.equal(sessions[0].created, validTimestamp);
+  assert.equal(sessions[0].firstMessage, "healthy session");
+
+  const repeat = await listAllSessions({ force: true });
+  assert.deepEqual(repeat.map((session) => session.id), ["valid-session"]);
 });

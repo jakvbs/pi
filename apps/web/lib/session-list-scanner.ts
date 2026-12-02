@@ -173,19 +173,22 @@ async function deferredSessionInfo(
 	if (
 		!header
 		|| typeof header.id !== "string"
+		|| !header.id.trim()
 		|| typeof header.cwd !== "string"
 		|| typeof header.timestamp !== "string"
 	) return null;
 
 	const created = new Date(header.timestamp);
 	if (!Number.isFinite(created.getTime())) return null;
+	const rawModified = new Date(fingerprint.mtimeMs);
+	const modified = Number.isFinite(rawModified.getTime()) ? rawModified : created;
 
 	return {
 		path: filePath,
 		id: header.id,
 		cwd: header.cwd,
 		created,
-		modified: new Date(fingerprint.mtimeMs),
+		modified,
 		messageCount: 0,
 		firstMessage: "",
 		...(typeof header.parentSession === "string" ? { parentSessionPath: header.parentSession } : {}),
@@ -219,7 +222,9 @@ function activityTimeOf(entry: RawEntry): number | undefined {
 	) {
 		return undefined;
 	}
-	if (typeof message.timestamp === "number") return message.timestamp;
+	if (typeof message.timestamp === "number") {
+		return Number.isFinite(new Date(message.timestamp).getTime()) ? message.timestamp : undefined;
+	}
 	const t = new Date(entry.timestamp as string).getTime();
 	return Number.isNaN(t) ? undefined : t;
 }
@@ -229,7 +234,7 @@ interface SessionHeader {
 	cwd: string;
 	created: Date;
 	parentSessionPath?: string;
-	/** NaN unless the header's timestamp is a string. */
+	/** Finite epoch milliseconds for `created`. */
 	time: number;
 	/** The header line and its newline, kept when a later scan may resume. */
 	head?: Buffer;
@@ -242,16 +247,20 @@ interface ScanTotals {
 	lastActivityTime?: number;
 }
 
-function readHeader(entry: RawEntry, head: Buffer | undefined): SessionHeader {
+function readHeader(entry: RawEntry, head: Buffer | undefined): SessionHeader | null {
+	if (typeof entry.id !== "string" || !entry.id.trim() || typeof entry.timestamp !== "string") {
+		return null;
+	}
+	const created = new Date(entry.timestamp);
+	const time = created.getTime();
+	if (!Number.isFinite(time)) return null;
 	return {
-		id: entry.id as string,
+		id: entry.id,
 		cwd: typeof entry.cwd === "string" ? entry.cwd : "",
-		created: new Date(entry.timestamp as string),
+		created,
 		parentSessionPath: typeof entry.parentSession === "string" ? entry.parentSession : undefined,
-		time: typeof entry.timestamp === "string" ? new Date(entry.timestamp).getTime() : NaN,
-		// A resumed scan rebuilds the header from the row, which holds it
-		// faithfully only for a string id and timestamp.
-		head: typeof entry.id === "string" && typeof entry.timestamp === "string" ? head : undefined,
+		time,
+		head,
 	};
 }
 
@@ -434,6 +443,7 @@ async function scanSessionFile(
 					// Only a header on the file's first line is sampled for resuming.
 					const firstLine = end !== null && end === bytes.length + 1;
 					header = readHeader(entry, firstLine ? Buffer.concat([bytes, NEWLINE]) : undefined);
+					if (!header) return false;
 					headerEnd = firstLine ? end : 0;
 					continue;
 				}
@@ -449,12 +459,15 @@ async function scanSessionFile(
 		if (!header) return null;
 		const { id, cwd, created, parentSessionPath, time, head } = header;
 
-		const modified =
+		const candidateModified =
 			typeof totals.lastActivityTime === "number" && totals.lastActivityTime > 0
 				? new Date(totals.lastActivityTime)
-				: !Number.isNaN(time)
-					? new Date(time)
-					: stats.mtime;
+				: new Date(time);
+		const modified = Number.isFinite(candidateModified.getTime())
+			? candidateModified
+			: Number.isFinite(stats.mtime.getTime())
+				? stats.mtime
+				: new Date(time);
 
 		return {
 			info: {
@@ -578,7 +591,7 @@ function loadPersistedIndex(): void {
 				typeof fp.size !== "number" || !Number.isSafeInteger(fp.size) || fp.size < 0 ||
 				typeof fp.mtimeMs !== "number" || !Number.isFinite(fp.mtimeMs) ||
 				info.path !== pathKey ||
-				typeof info.id !== "string" ||
+				typeof info.id !== "string" || !info.id.trim() ||
 				typeof info.cwd !== "string" ||
 				typeof info.firstMessage !== "string" ||
 				(info.name !== undefined && typeof info.name !== "string") ||
