@@ -8,7 +8,7 @@ const agentSrcIndex = fileURLToPath(new URL("./src/index.ts", import.meta.url));
 
 export default defineConfig({
 	test: {
-		globalSetup: "../../scripts/test-home.mjs",
+		globalSetup: "../../scripts/test-env.mjs",
 		globals: true,
 		environment: "node",
 		testTimeout: 30000, // 30 seconds for API calls

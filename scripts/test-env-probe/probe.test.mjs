@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { test } from "vitest";
 
-// Run by scripts/test-home.test.mjs under each package's Vitest config. It does what a test of pi's code does (write
+// Run by scripts/test-env.test.mjs under each package's Vitest config. It does what a test of pi's code does (write
 // under the home directory) and reports what a test worker and its child processes get.
 test("report the home of a test worker", () => {
 	const startHome = process.env.PI_TEST_HOME_PROBE_START_HOME;

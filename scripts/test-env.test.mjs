@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const vitestCli = join(root, "node_modules", "vitest", "dist", "cli.js");
-const probeDir = join(root, "scripts", "test-home-probe");
+const probeDir = join(root, "scripts", "test-env-probe");
 const packagesDir = join(root, "packages");
 
 const vitestPackages = readdirSync(packagesDir).filter((name) => {

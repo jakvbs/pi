@@ -5,7 +5,7 @@ const telemetrySrcIndex = fileURLToPath(new URL("../telemetry/src/index.ts", imp
 
 export default defineConfig({
 	test: {
-		globalSetup: "../../scripts/test-home.mjs",
+		globalSetup: "../../scripts/test-env.mjs",
 		globals: true,
 		environment: "node",
 		testTimeout: 30000, // 30 seconds for API calls
