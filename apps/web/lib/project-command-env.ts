@@ -35,24 +35,205 @@ type ProjectCommandBashOperationsOptions = {
 
 type BashExecResult = Awaited<ReturnType<BashOperations["exec"]>>;
 
+const HOST_RUNTIME_VARIABLES = new Set([
+  "PORT",
+  "NODE_ENV",
+  // The browser login password guards this server; commands run on behalf of
+  // a project (and the model reading their output) have no use for it.
+  "PI_WEB_PASSWORD",
+  // Host runtime color forcing (e.g. from npm/Next.js dev or an outer agent shell)
+  // injects ANSI escape codes into non-TTY child output.
+  "FORCE_COLOR",
+  // Internal markers passed by dev-fork.js so child environments can strip the
+  // dev server's preload flag and checkout bin directories.
+  "PI_WEB_FORK_NODE_OPTION",
+  "PI_WEB_HOST_BIN_DIRS",
+]);
+
+const PRELOAD_OPTIONS = new Set(["--import", "--require", "-r", "--loader", "--experimental-loader"]);
+const SOURCE_RESOLVER_SUFFIX = "/packages/coding-agent/src/experimental/source-resolver.ts";
+
+export type SanitizeProjectCommandEnvironmentOptions = {
+  serverBinDirs?: readonly string[];
+};
+
+type NodeOptionEntry = {
+  raw: string;
+  flag: string;
+  target: string | undefined;
+};
+
 function isHostRuntimeVariable(name: string, platform: NodeJS.Platform): boolean {
   const comparableName = platform === "win32" ? name.toUpperCase() : name;
-  return comparableName === "PORT"
-    || comparableName === "NODE_ENV"
-    || comparableName.startsWith("NEXT_")
-    // The browser login password guards this server; commands run on behalf of
-    // a project (and the model reading their output) have no use for it.
-    || comparableName === "PI_WEB_PASSWORD";
+  return HOST_RUNTIME_VARIABLES.has(comparableName) || comparableName.startsWith("NEXT_");
+}
+
+function findEnvironmentKey(
+  environment: NodeJS.ProcessEnv,
+  targetName: string,
+  platform: NodeJS.Platform,
+): string | undefined {
+  if (platform !== "win32") {
+    return Object.prototype.hasOwnProperty.call(environment, targetName) ? targetName : undefined;
+  }
+  const upper = targetName.toUpperCase();
+  return Object.keys(environment).find((name) => name.toUpperCase() === upper);
+}
+
+/** Splits like Node: whitespace separates, double quotes group, a backslash inside quotes escapes the next character. */
+function splitNodeOptions(text: string): Array<{ raw: string; value: string }> {
+  const tokens: Array<{ raw: string; value: string }> = [];
+  let index = 0;
+  while (index < text.length) {
+    if (/\s/.test(text[index])) {
+      index++;
+      continue;
+    }
+    const start = index;
+    let value = "";
+    let quoted = false;
+    for (; index < text.length && (quoted || !/\s/.test(text[index])); index++) {
+      if (text[index] === '"') quoted = !quoted;
+      else if (text[index] === "\\" && quoted) value += text[++index] ?? "";
+      else value += text[index];
+    }
+    tokens.push({ raw: text.slice(start, index), value });
+  }
+  return tokens;
+}
+
+function parseNodeOptions(text: string): NodeOptionEntry[] {
+  const tokens = splitNodeOptions(text);
+  const entries: NodeOptionEntry[] = [];
+  for (let index = 0; index < tokens.length; index++) {
+    const { raw, value } = tokens[index];
+    const equals = value.indexOf("=");
+    const flag = equals === -1 ? value : value.slice(0, equals);
+    if (!PRELOAD_OPTIONS.has(flag)) {
+      entries.push({ raw, flag, target: undefined });
+      continue;
+    }
+    const separate = equals === -1 ? tokens[index + 1] : undefined;
+    const target = equals === -1 ? separate?.value : value.slice(equals + 1);
+    const optionRaw = separate ? `${raw} ${separate.raw}` : raw;
+    if (separate) index++;
+    entries.push({ raw: optionRaw, flag, target });
+  }
+  return entries;
+}
+
+function resolverRepoRoot(target: string, platform: NodeJS.Platform): string | undefined {
+  let filePath = target;
+  if (filePath.toLowerCase().startsWith("file://")) {
+    try {
+      filePath = decodeURIComponent(new URL(filePath).pathname);
+    } catch {
+      return undefined;
+    }
+    if (platform === "win32" && /^\/[A-Za-z]:\//.test(filePath)) {
+      filePath = filePath.slice(1);
+    }
+  }
+  const normalized = filePath.replaceAll("\\", "/");
+  if (!normalized.toLowerCase().endsWith(SOURCE_RESOLVER_SUFFIX)) return undefined;
+  return normalized.slice(0, normalized.length - SOURCE_RESOLVER_SUFFIX.length);
+}
+
+function matchesForkNodeOption(entry: NodeOptionEntry, forkEntries: readonly NodeOptionEntry[]): boolean {
+  return forkEntries.some((forkEntry) => (
+    forkEntry.target !== undefined
+      ? entry.flag === forkEntry.flag && entry.target === forkEntry.target
+      : entry.raw === forkEntry.raw
+  ));
+}
+
+function normalizePathEntry(entry: string, platform: NodeJS.Platform): string {
+  const normalized = entry.replaceAll("\\", "/").replace(/\/+$/, "");
+  return platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
+function addCheckoutBinDirs(binDirs: Set<string>, repoRoot: string, platform: NodeJS.Platform): void {
+  for (const suffix of ["/apps/web/node_modules/.bin", "/apps/node_modules/.bin", "/node_modules/.bin"]) {
+    binDirs.add(normalizePathEntry(`${repoRoot}${suffix}`, platform));
+  }
 }
 
 export function sanitizeProjectCommandEnvironment(
   baseEnvironment: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform,
+  options?: SanitizeProjectCommandEnvironmentOptions,
 ): NodeJS.ProcessEnv {
   const environment = { ...baseEnvironment };
+  const pathDelimiter = platform === "win32" ? ";" : ":";
+  const forkNodeOptionKey = findEnvironmentKey(baseEnvironment, "PI_WEB_FORK_NODE_OPTION", platform);
+  const forkNodeOption = forkNodeOptionKey ? baseEnvironment[forkNodeOptionKey] : undefined;
+  const hostBinDirsKey = findEnvironmentKey(baseEnvironment, "PI_WEB_HOST_BIN_DIRS", platform);
+  const hostBinDirsValue = hostBinDirsKey ? baseEnvironment[hostBinDirsKey] : undefined;
+
+  const hostBinDirs = new Set<string>();
+  for (const dir of options?.serverBinDirs ?? []) {
+    if (dir) hostBinDirs.add(normalizePathEntry(dir, platform));
+  }
+  if (hostBinDirsValue) {
+    for (const dir of hostBinDirsValue.split(pathDelimiter)) {
+      if (dir) hostBinDirs.add(normalizePathEntry(dir, platform));
+    }
+  }
+  const npmPackageNameKey = findEnvironmentKey(baseEnvironment, "npm_package_name", platform);
+  const npmPackageJsonKey = findEnvironmentKey(baseEnvironment, "npm_package_json", platform);
+  const npmPackageJson = npmPackageJsonKey ? baseEnvironment[npmPackageJsonKey] : undefined;
+  if (npmPackageNameKey && baseEnvironment[npmPackageNameKey] === "@agegr/pi-web" && npmPackageJson) {
+    const normalizedPkg = npmPackageJson.replaceAll("\\", "/");
+    if (normalizedPkg.toLowerCase().endsWith("/package.json")) {
+      const webRoot = normalizedPkg.slice(0, -"/package.json".length);
+      hostBinDirs.add(normalizePathEntry(`${webRoot}/node_modules/.bin`, platform));
+      if (webRoot.toLowerCase().endsWith("/apps/web")) {
+        addCheckoutBinDirs(hostBinDirs, webRoot.slice(0, -"/apps/web".length), platform);
+      }
+    }
+  }
+
   for (const name of Object.keys(environment)) {
     if (isHostRuntimeVariable(name, platform)) delete environment[name];
   }
+
+  const forkEntries = forkNodeOption ? parseNodeOptions(forkNodeOption) : [];
+  for (const entry of forkEntries) {
+    if (entry.target) {
+      const repoRoot = resolverRepoRoot(entry.target, platform);
+      if (repoRoot) addCheckoutBinDirs(hostBinDirs, repoRoot, platform);
+    }
+  }
+
+  const nodeOptionsKey = findEnvironmentKey(environment, "NODE_OPTIONS", platform);
+  const nodeOptionsValue = nodeOptionsKey ? environment[nodeOptionsKey] : undefined;
+  if (nodeOptionsKey && nodeOptionsValue !== undefined) {
+    const entries = parseNodeOptions(nodeOptionsValue);
+    const kept: string[] = [];
+    for (const entry of entries) {
+      const repoRoot = entry.target ? resolverRepoRoot(entry.target, platform) : undefined;
+      if (repoRoot) addCheckoutBinDirs(hostBinDirs, repoRoot, platform);
+      if (repoRoot !== undefined || matchesForkNodeOption(entry, forkEntries)) continue;
+      kept.push(entry.raw);
+    }
+    if (kept.length !== entries.length) {
+      if (kept.length === 0) delete environment[nodeOptionsKey];
+      else environment[nodeOptionsKey] = kept.join(" ");
+    }
+  }
+
+  if (hostBinDirs.size > 0) {
+    const pathKey = findEnvironmentKey(environment, "PATH", platform);
+    const currentPath = pathKey ? environment[pathKey] : undefined;
+    if (pathKey && currentPath !== undefined) {
+      const entries = currentPath.split(pathDelimiter);
+      const kept = entries.filter((entry) => !entry || !hostBinDirs.has(normalizePathEntry(entry, platform)));
+      if (kept.length !== entries.length) {
+        environment[pathKey] = kept.join(pathDelimiter);
+      }
+    }
+  }
+
   return environment;
 }
 

@@ -3,6 +3,7 @@ import { homedir } from "os";
 import type { IPty } from "node-pty";
 import { getPowerShellConfig } from "@earendil-works/pi-coding-agent";
 import { samePath } from "./paths";
+import { sanitizeProjectCommandEnvironment } from "./project-command-env";
 import type { DebugServerGlobal } from "./debug-types";
 
 export type TerminalEvent =
@@ -51,10 +52,8 @@ function registry(): Map<string, TerminalRecord> {
 
 function shellEnvironment(): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    // The browser login password guards this server, not the shells it starts.
-    const comparableKey = process.platform === "win32" ? key.toUpperCase() : key;
-    if (value !== undefined && comparableKey !== "PI_WEB_PASSWORD") env[key] = value;
+  for (const [key, value] of Object.entries(sanitizeProjectCommandEnvironment(process.env, process.platform))) {
+    if (value !== undefined) env[key] = value;
   }
   env.TERM = "xterm-256color";
   env.COLORTERM = "truecolor";

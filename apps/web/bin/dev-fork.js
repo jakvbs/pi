@@ -16,6 +16,7 @@ const path = require("path");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { pathToFileURL } = require("url");
 
+const webRoot = path.resolve(__dirname, "..");
 const repo = path.resolve(__dirname, "..", "..", "..");
 const resolver = path.join(repo, "packages", "coding-agent", "src", "experimental", "source-resolver.ts");
 if (!fs.existsSync(resolver) || !fs.existsSync(path.join(repo, "node_modules"))) {
@@ -24,9 +25,16 @@ if (!fs.existsSync(resolver) || !fs.existsSync(path.join(repo, "node_modules")))
 }
 
 const importFlag = `--import ${pathToFileURL(resolver).href}`;
+const hostBinDirs = [
+  path.join(webRoot, "node_modules", ".bin"),
+  path.join(path.dirname(webRoot), "node_modules", ".bin"),
+  path.join(repo, "node_modules", ".bin"),
+];
 const env = {
   ...process.env,
   NODE_OPTIONS: [process.env.NODE_OPTIONS, importFlag].filter(Boolean).join(" "),
+  PI_WEB_FORK_NODE_OPTION: importFlag,
+  PI_WEB_HOST_BIN_DIRS: hostBinDirs.join(path.delimiter),
 };
 const nextBin = require.resolve("next/dist/bin/next");
 const args = [nextBin, "dev", "-H", process.env.HOST || "127.0.0.1", "-p", process.env.PORT || "30141", ...process.argv.slice(2)];

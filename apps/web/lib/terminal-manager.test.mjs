@@ -10,6 +10,7 @@ import ts from "typescript";
 const jiti = createJiti(import.meta.url, { alias: { "@": fileURLToPath(new URL("../", import.meta.url)) } });
 const { createTerminal, getTerminalCwd, hasTerminal, killTerminal, subscribeTerminal, TERMINAL_RECONNECT_MS } = await jiti.import("./terminal-manager.ts");
 const { GET } = await jiti.import("../app/api/terminal/[id]/events/route.ts");
+const projectCommandEnv = await jiti.import("./project-command-env.ts");
 // The vm harnesses below require() terminal-manager's imports; the SDK is ESM-only, so they get this stub.
 const piSdkStub = { getPowerShellConfig() { throw new Error("No PowerShell executable found."); } };
 
@@ -22,6 +23,7 @@ test("native module load failures are deferred until creation and include repair
   runInNewContext(outputText, { exports, process, require(id) {
     if (id === "node-pty") throw new Error("Cannot find module pty.node");
     if (id === "@earendil-works/pi-coding-agent") return piSdkStub;
+    if (id === "./project-command-env") return projectCommandEnv;
     return id === "./paths" ? paths : require(id);
   } });
   assert.equal(exports.hasTerminal("missing"), false);
@@ -44,6 +46,7 @@ test("shell environment defaults to UTF-8 locale when the host has none", async 
     if (id === "node-pty") return { spawn: (...args) => { spawnCalls.push(args); return fakePty; } };
     if (id === "@earendil-works/pi-coding-agent") return piSdkStub;
     if (id === "./paths") return paths;
+    if (id === "./project-command-env") return projectCommandEnv;
     return require(id);
   };
   const envWithoutLocale = Object.fromEntries(Object.entries(process.env).filter(([k]) => !["LANG", "LC_ALL", "LC_CTYPE"].includes(k)));
@@ -65,6 +68,7 @@ test("shell environment preserves a case-insensitive Windows locale", async () =
     if (id === "node-pty") return { spawn: (...args) => { spawnCalls.push(args); return fakePty; } };
     if (id === "@earendil-works/pi-coding-agent") return piSdkStub;
     if (id === "./paths") return paths;
+    if (id === "./project-command-env") return projectCommandEnv;
     return require(id);
   };
   const rawEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !["lang", "lc_all", "lc_ctype"].includes(key.toLowerCase())));
@@ -96,6 +100,7 @@ test("Windows terminals close without a signal or a SIGKILL fallback (#1560)", a
     if (id === "node-pty") return { spawn: () => makePty() };
     if (id === "@earendil-works/pi-coding-agent") return piSdkStub;
     if (id === "./paths") return paths;
+    if (id === "./project-command-env") return projectCommandEnv;
     return require(id);
   };
   const timers = [];
@@ -122,6 +127,7 @@ test("shell environment omits the web login password", async () => {
     if (id === "node-pty") return { spawn: (...args) => { spawnCalls.push(args); return fakePty; } };
     if (id === "@earendil-works/pi-coding-agent") return piSdkStub;
     if (id === "./paths") return paths;
+    if (id === "./project-command-env") return projectCommandEnv;
     return require(id);
   };
   const env = { ...process.env, PI_WEB_PASSWORD: "web-login-password", PI_USER_SETTING: "preserved" };
@@ -131,6 +137,54 @@ test("shell environment omits the web login password", async () => {
   assert.equal(spawnCalls.length, 1);
   assert.equal("PI_WEB_PASSWORD" in spawnCalls[0][2].env, false);
   assert.equal(spawnCalls[0][2].env.PI_USER_SETTING, "preserved");
+});
+
+test("shell environment sanitizes host runtime variables, fork NODE_OPTIONS, and server PATH entries", async () => {
+  const require = createRequire(import.meta.url);
+  const paths = await jiti.import("./paths.ts");
+  const source = readFileSync(new URL("./terminal-manager.ts", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
+  const spawnCalls = [];
+  const fakePty = { onData() {}, onExit() {}, write() {}, resize() {}, kill() {} };
+  const fakeRequire = (id) => {
+    if (id === "node-pty") return { spawn: (...args) => { spawnCalls.push(args); return fakePty; } };
+    if (id === "@earendil-works/pi-coding-agent") return piSdkStub;
+    if (id === "./paths") return paths;
+    if (id === "./project-command-env") return projectCommandEnv;
+    return require(id);
+  };
+  const forkOption = "--import file:///Users/me/pi/packages/coding-agent/src/experimental/source-resolver.ts";
+  const env = {
+    PORT: "30141",
+    NODE_ENV: "development",
+    NEXT_RUNTIME: "nodejs",
+    PI_WEB_PASSWORD: "web-login-password",
+    FORCE_COLOR: "1",
+    NODE_OPTIONS: `--max-old-space-size=4096 ${forkOption}`,
+    PI_WEB_FORK_NODE_OPTION: forkOption,
+    PI_WEB_HOST_BIN_DIRS: "/Users/me/pi/apps/web/node_modules/.bin:/Users/me/pi/node_modules/.bin",
+    PATH: "/Users/me/pi/apps/web/node_modules/.bin:/Users/me/pi/node_modules/.bin:/usr/local/bin:/usr/bin",
+    PI_USER_SETTING: "preserved",
+    SHELL: "/bin/zsh",
+  };
+  const exports = {};
+  runInNewContext(outputText, { exports, process: { ...process, env, once() {}, platform: "linux" }, require: fakeRequire, setTimeout, clearTimeout, console });
+  exports.createTerminal(process.cwd(), 80, 24);
+  assert.equal(spawnCalls.length, 1);
+  const childEnv = spawnCalls[0][2].env;
+  assert.equal("PORT" in childEnv, false);
+  assert.equal("NODE_ENV" in childEnv, false);
+  assert.equal("NEXT_RUNTIME" in childEnv, false);
+  assert.equal("PI_WEB_PASSWORD" in childEnv, false);
+  assert.equal("FORCE_COLOR" in childEnv, false);
+  assert.equal("PI_WEB_FORK_NODE_OPTION" in childEnv, false);
+  assert.equal("PI_WEB_HOST_BIN_DIRS" in childEnv, false);
+  assert.equal(childEnv.NODE_OPTIONS, "--max-old-space-size=4096");
+  assert.equal(childEnv.PATH, "/usr/local/bin:/usr/bin");
+  assert.equal(childEnv.PI_USER_SETTING, "preserved");
+  assert.equal(childEnv.TERM, "xterm-256color");
+  assert.equal(childEnv.COLORTERM, "truecolor");
+  assert.equal(childEnv.LANG, "C.UTF-8");
 });
 
 /** The file and args createTerminal() spawns, on a given platform, with pi's PowerShell resolution faked. */
@@ -152,6 +206,7 @@ async function spawnedShell({ platform, env, powerShell }) {
       } };
     }
     if (id === "./paths") return paths;
+    if (id === "./project-command-env") return projectCommandEnv;
     return require(id);
   };
   const exports = {};
@@ -287,6 +342,7 @@ async function sandboxedTerminalManager() {
     require(id) {
       if (id === "node-pty") return { spawn: fakePty };
       if (id === "@earendil-works/pi-coding-agent") return piSdkStub;
+      if (id === "./project-command-env") return projectCommandEnv;
       return id === "./paths" ? paths : require(id);
     },
     setTimeout: (callback, ms) => {

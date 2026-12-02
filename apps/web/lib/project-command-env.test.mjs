@@ -35,6 +35,7 @@ const HOST_ENVIRONMENT = {
   NODE_ENV: "production",
   NEXT_RUNTIME: "nodejs",
   NEXT_PRIVATE_WORKER: "1",
+  FORCE_COLOR: "1",
   PATH: "/usr/local/bin:/usr/bin",
   HOME: "/home/pi",
   HTTPS_PROXY: "http://proxy.example",
@@ -61,6 +62,7 @@ test("sanitizes host variables using platform casing rules", () => {
         node_env: "production",
         Next_Runtime: "nodejs",
         NEXT_PUBLIC_FLAG: "1",
+        Force_Color: "1",
         Pi_Web_Password: "web-login-password",
         Path: "C:\\Windows",
       },
@@ -77,6 +79,8 @@ test("sanitizes host variables using platform casing rules", () => {
         node_env: "project-mode",
         NEXT_RUNTIME: "nodejs",
         Next_Runtime: "project-runtime",
+        FORCE_COLOR: "1",
+        force_color: "project-color",
       },
       "linux",
     ),
@@ -84,7 +88,116 @@ test("sanitizes host variables using platform casing rules", () => {
       Port: "project-value",
       node_env: "project-mode",
       Next_Runtime: "project-runtime",
+      force_color: "project-color",
     },
+  );
+});
+
+test("strips fork NODE_OPTIONS preloads while preserving unrelated user options", () => {
+  const resolverUrl = "file:///Users/me/pi/packages/coding-agent/src/experimental/source-resolver.ts";
+  const forkOption = `--import ${resolverUrl}`;
+
+  assert.deepEqual(
+    sanitizeProjectCommandEnvironment(
+      {
+        NODE_OPTIONS: `${forkOption} --max-old-space-size=4096`,
+        PI_WEB_FORK_NODE_OPTION: forkOption,
+      },
+      "linux",
+    ),
+    { NODE_OPTIONS: "--max-old-space-size=4096" },
+  );
+
+  assert.deepEqual(
+    sanitizeProjectCommandEnvironment(
+      {
+        NODE_OPTIONS: forkOption,
+        PI_WEB_FORK_NODE_OPTION: forkOption,
+      },
+      "linux",
+    ),
+    {},
+  );
+
+  // Fallback strips source-resolver.ts even without the marker variable and supports --import=... syntax.
+  assert.deepEqual(
+    sanitizeProjectCommandEnvironment(
+      {
+        NODE_OPTIONS: `--max-old-space-size=4096 --import=${resolverUrl}`,
+      },
+      "linux",
+    ),
+    { NODE_OPTIONS: "--max-old-space-size=4096" },
+  );
+
+  // Marker strips a custom fork preload without touching unrelated user preloads.
+  assert.deepEqual(
+    sanitizeProjectCommandEnvironment(
+      {
+        NODE_OPTIONS: "--import tsx --import=file:///custom/dev-preload.mjs --max-old-space-size=2048",
+        PI_WEB_FORK_NODE_OPTION: "--import file:///custom/dev-preload.mjs",
+      },
+      "linux",
+    ),
+    { NODE_OPTIONS: "--import tsx --max-old-space-size=2048" },
+  );
+
+  // Unrelated NODE_OPTIONS stay intact.
+  assert.deepEqual(
+    sanitizeProjectCommandEnvironment(
+      { NODE_OPTIONS: "--max-old-space-size=4096 --import tsx" },
+      "linux",
+    ),
+    { NODE_OPTIONS: "--max-old-space-size=4096 --import tsx" },
+  );
+
+  // Windows uses case-insensitive environment variable names.
+  assert.deepEqual(
+    sanitizeProjectCommandEnvironment(
+      {
+        Node_Options: `--import "file:///C:/Users/me/pi/packages/coding-agent/src/experimental/source-resolver.ts" --max-old-space-size=4096`,
+        Pi_Web_Fork_Node_Option: "--import file:///C:/Users/me/pi/packages/coding-agent/src/experimental/source-resolver.ts",
+      },
+      "win32",
+    ),
+    { Node_Options: "--max-old-space-size=4096" },
+  );
+});
+
+test("strips server checkout node_modules/.bin entries from PATH on POSIX and Windows", () => {
+  assert.deepEqual(
+    sanitizeProjectCommandEnvironment(
+      {
+        PATH: "/Users/me/pi/apps/web/node_modules/.bin:/Users/me/pi/apps/node_modules/.bin:/Users/me/pi/node_modules/.bin:/usr/local/bin:/usr/bin",
+        PI_WEB_HOST_BIN_DIRS: "/Users/me/pi/apps/web/node_modules/.bin:/Users/me/pi/apps/node_modules/.bin:/Users/me/pi/node_modules/.bin",
+      },
+      "linux",
+    ),
+    { PATH: "/usr/local/bin:/usr/bin" },
+  );
+
+  // Also strips checkout bin dirs inferred from the source-resolver preload without PI_WEB_HOST_BIN_DIRS.
+  assert.deepEqual(
+    sanitizeProjectCommandEnvironment(
+      {
+        NODE_OPTIONS: "--import file:///Users/me/pi/packages/coding-agent/src/experimental/source-resolver.ts",
+        PATH: "/Users/me/pi/apps/web/node_modules/.bin:/Users/me/pi/node_modules/.bin:/Users/me/other-project/node_modules/.bin:/usr/bin",
+      },
+      "linux",
+    ),
+    { PATH: "/Users/me/other-project/node_modules/.bin:/usr/bin" },
+  );
+
+  // Windows uses semicolon delimiters and case-insensitive path matching.
+  assert.deepEqual(
+    sanitizeProjectCommandEnvironment(
+      {
+        Path: "C:\\Users\\me\\pi\\apps\\web\\node_modules\\.bin;C:\\Users\\me\\pi\\node_modules\\.bin;C:\\Windows\\System32",
+        Pi_Web_Host_Bin_Dirs: "c:\\users\\me\\pi\\apps\\web\\node_modules\\.bin;c:\\users\\me\\pi\\node_modules\\.bin",
+      },
+      "win32",
+    ),
+    { Path: "C:\\Windows\\System32" },
   );
 });
 
