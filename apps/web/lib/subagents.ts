@@ -120,6 +120,13 @@ export interface SubagentStatusMetadata {
   status: Extract<SubagentStatus, "queued" | "running">;
 }
 
+/** A tool call a running subagent is executing, from its `tool_execution_start`. */
+export interface SubagentActiveTool {
+  toolCallId: string;
+  name: string;
+  startedAt: string;
+}
+
 export interface SubagentRunInfo {
   sessionId: string;
   sessionPath: string;
@@ -148,6 +155,11 @@ export interface SubagentRunInfo {
   worktreeLeftover?: WorktreeLeftover;
   /** Set on a run started by `resume`, which reuses the session ID of an earlier run. Not persisted. */
   resumed?: boolean;
+  /**
+   * The tool calls a running run is executing now, oldest first; empty when it is in none. Only
+   * `get()` sets it, from the live run map; absent means unknown (no live run). Not persisted.
+   */
+  activeTools?: SubagentActiveTool[];
 }
 
 const DEFAULT_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];

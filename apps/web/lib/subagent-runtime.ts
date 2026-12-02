@@ -33,6 +33,7 @@ import {
   subagentToolOptions,
   withSubagentExtensionTools,
   type SubagentMetadata,
+  type SubagentActiveTool,
   type SubagentProfile,
   type SubagentResultMetadata,
   type SubagentRunInfo,
@@ -114,6 +115,8 @@ type StoredSubagentExecution = {
    * first run's `createdAt`. Absent on a run stored before a hot reload.
    */
   dispatchedAt?: number;
+  /** The tool calls the running run is executing, by call id, while `trackActiveTools()` follows it. */
+  activeTools?: Map<string, SubagentActiveTool>;
 };
 
 /** A run's completion `notifyParent()` is delivering; `since` is absent on one added before a hot reload. */
@@ -270,6 +273,28 @@ function installTurnLimiter(
       inner.agent.steeringMode = previousSteeringMode;
       unsubscribeTools();
     },
+  };
+}
+
+/**
+ * Follows the child's tool calls while its run executes, so `get()` can tell the parent which tool
+ * a running child is in and since when: a child stuck in one command otherwise read only `is
+ * running`, and a parent polling it could not tell a hang from progress. Returns the stop, which
+ * clears what it tracked, so a settled run never reports a tool.
+ */
+function trackActiveTools(inner: Pick<AgentSessionLike, "subscribe">, stored: StoredSubagentExecution): () => void {
+  const active = new Map<string, SubagentActiveTool>();
+  stored.activeTools = active;
+  const unsubscribe = inner.subscribe((event) => {
+    if (event.type === "tool_execution_start") {
+      active.set(event.toolCallId, { toolCallId: event.toolCallId, name: event.toolName, startedAt: new Date().toISOString() });
+    } else if (event.type === "tool_execution_end") {
+      active.delete(event.toolCallId);
+    }
+  });
+  return () => {
+    unsubscribe();
+    if (stored.activeTools === active) stored.activeTools = undefined;
   };
 }
 
@@ -845,6 +870,7 @@ export function createSubagentController(
         request.onUpdate?.(stored.run);
         dependencies.invalidateSessionList();
         const limiter = installTurnLimiter(inner, stored, turnLimit);
+        const stopTrackingTools = trackActiveTools(inner, stored);
         let result: SubagentRunInfo;
         const runStart = sessionManager.getEntries().length;
         try {
@@ -878,6 +904,7 @@ export function createSubagentController(
           };
         } finally {
           limiter?.restore();
+          stopTrackingTools();
           request.signal?.removeEventListener("abort", handleParentAbort);
         }
 
@@ -1030,6 +1057,7 @@ export function createSubagentController(
         stored,
         resolveSubagentProfile(parent.cwd, existing.profile)?.maxTurns,
       );
+      const stopTrackingTools = trackActiveTools(wrapper!.inner, stored);
       try {
         if (!wrapper!.isAlive()) throw new Error(CLOSED_BEFORE_RUN);
         await prepareChildRun(wrapper, stored);
@@ -1058,6 +1086,7 @@ export function createSubagentController(
         };
       } finally {
         limiter?.restore();
+        stopTrackingTools();
         request.signal?.removeEventListener("abort", handleParentAbort);
       }
       result = recordResult(manager, result);
@@ -1111,7 +1140,7 @@ export function createSubagentController(
 
   async function get(sessionId: string): Promise<SubagentRunInfo | null> {
     const stored = getSubagentRuns().get(sessionId);
-    if (stored) return stored.run;
+    if (stored) return stored.activeTools ? { ...stored.run, activeTools: [...stored.activeTools.values()] } : stored.run;
     const wrapper = dependencies.getSession(sessionId);
     if (wrapper?.isAlive()) {
       const run = readSubagentRun(

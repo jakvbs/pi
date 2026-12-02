@@ -7,7 +7,7 @@ import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url);
 const { createSubagentController, getSessionIdsWithUnsettledSubagentRuns, hasUnsettledSubagentRun, subagentDebugSnapshot } = await jiti.import("./subagent-runtime.ts");
-const { SUBAGENT_NOTIFICATION_PREFIX, subagentFinalText } = await jiti.import("./subagent-extension.ts");
+const { createSubagentExtension, SUBAGENT_NOTIFICATION_PREFIX, subagentFinalText } = await jiti.import("./subagent-extension.ts");
 /** The assistant message entry a fake run appends, which its result reads. */
 const assistantReply = (text) => ({ type: "message", message: { role: "assistant", content: [{ type: "text", text }], stopReason: "stop" } });
 
@@ -197,6 +197,7 @@ test("resume reuses the persisted child session and keeps its session id", async
     setSessionName: (name) => entries.push({ type: "session_info", name }),
     prompt: async (task) => { calls.push(task); entries.push(assistantReply("new result")); },
     abort: async () => {},
+    subscribe: () => () => {},
   };
   const child = { inner: childInner, sessionFile: childInner.sessionFile, cwd: tmpdir(), isAlive: () => true, isRunning: () => false, waitUntilReady: async () => {} };
   const parent = { inner: { sessionManager: { getSessionId: () => "parent" } }, sessionFile: "/tmp/parent.jsonl", cwd: "/tmp", isAlive: () => true, isRunning: () => false, waitUntilReady: async () => {} };
@@ -254,6 +255,7 @@ test("resume keeps the child's name when the call repeats it or leaves the descr
     setSessionName: (name) => entries.push({ type: "session_info", name }),
     prompt: async () => { entries.push(assistantReply("new result")); },
     abort: async () => {},
+    subscribe: () => () => {},
   };
   const child = { inner: childInner, sessionFile: childInner.sessionFile, cwd: tmpdir(), isAlive: () => true, isRunning: () => false, waitUntilReady: async () => {} };
   const parent = { inner: { sessionManager: { getSessionId: () => "parent" } }, sessionFile: "/tmp/parent.jsonl", cwd: "/tmp", isAlive: () => true, isRunning: () => false, waitUntilReady: async () => {} };
@@ -306,6 +308,7 @@ test("a run's result reads its own messages as pi projects them, also when its p
       throw new Error("FIXTURE_THROW");
     },
     abort: async () => {},
+    subscribe: () => () => {},
   };
   const child = { inner: childInner, sessionFile: childInner.sessionFile, cwd: tmpdir(), isAlive: () => true, isRunning: () => false, waitUntilReady: async () => {} };
   const parent = { inner: { sessionManager: { getSessionId: () => "parent" } }, sessionFile: "/tmp/parent.jsonl", cwd: "/tmp", isAlive: () => true, isRunning: () => false, waitUntilReady: async () => {} };
@@ -366,6 +369,7 @@ for (const [label, live] of [["a live child", true], ["a reopened child", false]
       setSessionName: (name) => entries.push({ type: "session_info", name }),
       prompt: async (task) => { calls.push(task); entries.push(assistantReply("new result")); },
       abort: async () => {},
+      subscribe: () => () => {},
     };
     const child = { inner: childInner, sessionFile, cwd: worktree, isAlive: () => true, isRunning: () => false, waitUntilReady: async () => {} };
     const parent = { inner: { sessionManager: { getSessionId: () => "parent" } }, sessionFile: "/tmp/parent.jsonl", cwd: "/tmp", isAlive: () => true, isRunning: () => false, waitUntilReady: async () => {} };
@@ -419,6 +423,7 @@ function resumeIsolatedChild(worktree, lifecycle, prompt = async () => {}) {
     setSessionName: (name) => entries.push({ type: "session_info", name }),
     prompt: async (...args) => { await prompt(...args); entries.push(assistantReply("new result")); },
     abort: async () => {},
+    subscribe: () => () => {},
   };
   const child = { inner: childInner, sessionFile: childInner.sessionFile, cwd: worktree, isAlive: () => true, isRunning: () => false, waitUntilReady: async () => {} };
   const parent = { inner: { sessionManager: { getSessionId: () => "parent" } }, sessionFile: "/tmp/parent.jsonl", cwd: "/tmp", isAlive: () => true, isRunning: () => false, waitUntilReady: async () => {} };
@@ -527,6 +532,7 @@ test("a run collected and resumed in the same turn keeps its held notification s
     setSessionName: (name) => entries.push({ type: "session_info", name }),
     prompt: () => new Promise((resolve) => { finishResumed = () => { entries.push(assistantReply("new result")); resolve(); }; }),
     abort: async () => {},
+    subscribe: () => () => {},
   };
   const child = { inner: childInner, sessionFile: childInner.sessionFile, cwd: tmpdir(), isAlive: () => true, isRunning: () => false, waitUntilReady: async () => {} };
   const parent = {
@@ -608,6 +614,7 @@ test("a resumed run that fails right away still notifies after the parent inspec
     },
     getLastAssistantText: () => undefined,
     abort: async () => {},
+    subscribe: () => () => {},
   };
   const child = { inner: childInner, sessionFile: childInner.sessionFile, cwd: tmpdir(), isAlive: () => true, isRunning: () => false, waitUntilReady: async () => {} };
   const parent = {
@@ -696,6 +703,7 @@ test("a run whose last assistant message ended with a provider error is reported
     },
     getLastAssistantText: () => undefined,
     abort: async () => {},
+    subscribe: () => () => {},
   };
   const child = { inner: childInner, sessionFile: childInner.sessionFile, cwd: tmpdir(), isAlive: () => true, isRunning: () => false, waitUntilReady: async () => {} };
   const parent = { inner: { sessionManager: { getSessionId: () => "parent" } }, sessionFile: "/tmp/parent.jsonl", cwd: "/tmp", isAlive: () => true, isRunning: () => false, waitUntilReady: async () => {} };
@@ -1063,6 +1071,7 @@ test("a run whose status write throws leaves the run map, so its parent is not h
     prompt: async () => { prompted = true; },
     getLastAssistantText: () => undefined,
     abort: async () => {},
+    subscribe: () => () => {},
   };
   const child = { inner: childInner, sessionFile: childInner.sessionFile, cwd: tmpdir(), isAlive: () => true, isRunning: () => false, waitUntilReady: async () => {} };
   const parent = {
@@ -1221,4 +1230,108 @@ test("a parent notification shows in the debug snapshot from the moment its deli
   ready.resolve();
   await notifying;
   assert.deepEqual(subagentDebugSnapshot("parent-session").notifications, []);
+});
+
+/** A resumable child whose prompt the test drives: `emit` sends its session events, `finish` ends the run. */
+function toolTrackingChild() {
+  const entries = [
+    { type: "custom", customType: "pi-web:subagent", data: {
+      version: 1, parentSessionId: "parent", parentSessionPath: "/tmp/parent.jsonl", parentToolCallId: "old-call",
+      profile: "explore", description: "Inspect", task: "old", runInBackground: true, createdAt: "2026-01-01T00:00:00.000Z",
+      resourceSnapshot: { version: 1, appendSystemPrompt: [], tools: [], loadSkills: false, loadExtensions: false },
+    } },
+    { type: "custom", customType: "pi-web:subagent-result", data: { version: 1, status: "completed", completedAt: "2026-01-01T00:01:00.000Z" } },
+  ];
+  const listeners = new Set();
+  let finish;
+  let running = false;
+  const childInner = {
+    sessionId: "child",
+    sessionFile: "/tmp/child.jsonl",
+    sessionManager: { getEntries: () => entries, appendCustomEntry: (type, data) => entries.push({ type: "custom", customType: type, data }), getSessionName: () => sessionNameOf(entries) },
+    setSessionName: (name) => entries.push({ type: "session_info", name }),
+    subscribe: (listener) => { listeners.add(listener); return () => listeners.delete(listener); },
+    prompt: () => new Promise((resolve) => {
+      running = true;
+      finish = (text) => { entries.push(assistantReply(text)); running = false; resolve(); };
+    }),
+    abort: async () => {},
+  };
+  const child = { inner: childInner, sessionFile: childInner.sessionFile, cwd: tmpdir(), isAlive: () => true, isRunning: () => running, waitUntilReady: async () => {} };
+  const parent = { inner: { sessionManager: { getSessionId: () => "parent" } }, sessionFile: "/tmp/parent.jsonl", cwd: "/tmp", isAlive: () => true, isRunning: () => false, waitUntilReady: async () => {} };
+  const controller = createSubagentController({
+    getSession: (id) => id === "child" ? child : parent,
+    registerSession: () => {},
+    reopenSession: async () => child,
+    resolveSessionPath: async () => child.sessionFile,
+    invalidateSessionList: () => {},
+    isBuiltInSubagentsEnabled: () => true,
+  });
+  return {
+    controller,
+    parent,
+    listeners,
+    emit: (event) => { for (const listener of [...listeners]) listener(event); },
+    finish: (text) => finish(text),
+  };
+}
+
+async function getSubagentResultTool(controller) {
+  const tools = new Map();
+  await createSubagentExtension(controller.extensionRuntime, () => [{ name: "explore", description: "Explore", tools: [], enabled: true }]).factory({
+    on() {}, registerTool(tool) { tools.set(tool.name, tool); },
+  });
+  return tools.get("get_subagent_result");
+}
+
+async function waitForRunning(controller) {
+  for (let i = 0; i < 50; i += 1) {
+    if ((await controller.get("child"))?.activeTools) return;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  throw new Error("the run never started");
+}
+
+test("get_subagent_result names the tool a running child is in and for how long, until it ends", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-01-01T00:10:00.000Z") });
+  const { controller, parent, listeners, emit, finish } = toolTrackingChild();
+  const getResult = await getSubagentResultTool(controller);
+  const execution = await controller.extensionRuntime.resume({
+    parentContext: parent.inner, parentToolCallId: "new-call", sessionId: "child", task: "continue", description: "Inspect",
+  });
+  await waitForRunning(controller);
+
+  let text = (await getResult.execute("get", { agent_id: "child" })).content[0].text;
+  assert.equal(text, "Subagent child is running. No tool call is in progress.");
+
+  emit({ type: "tool_execution_start", toolCallId: "call-1", toolName: "bash", args: { command: "sleep 600" } });
+  t.mock.timers.tick(185_000);
+  const inTool = await controller.get("child");
+  assert.deepEqual(inTool.activeTools, [{ toolCallId: "call-1", name: "bash", startedAt: "2026-01-01T00:10:00.000Z" }]);
+  text = (await getResult.execute("get", { agent_id: "child" })).content[0].text;
+  assert.equal(text, "Subagent child is running. Active tool call: bash, running for 3m 5s.");
+
+  emit({ type: "tool_execution_start", toolCallId: "call-2", toolName: "read", args: {} });
+  t.mock.timers.tick(2_000);
+  text = (await getResult.execute("get", { agent_id: "child" })).content[0].text;
+  assert.equal(text, "Subagent child is running. Active tool calls: bash (3m 7s), read (2s).");
+
+  emit({ type: "tool_execution_end", toolCallId: "call-1", toolName: "bash", result: {}, isError: false });
+  emit({ type: "tool_execution_end", toolCallId: "call-2", toolName: "read", result: {}, isError: false });
+  assert.deepEqual((await controller.get("child")).activeTools, []);
+  text = (await getResult.execute("get", { agent_id: "child" })).content[0].text;
+  assert.equal(text, "Subagent child is running. No tool call is in progress.");
+
+  // A tool still open when the run ends (Stop mid-call) is not reported once it settled.
+  emit({ type: "tool_execution_start", toolCallId: "call-3", toolName: "bash", args: {} });
+  finish("done");
+  const result = await execution.completion;
+  assert.equal(result.status, "completed");
+  assert.equal(result.activeTools, undefined);
+  const settled = await controller.get("child");
+  assert.equal(settled.status, "completed");
+  assert.equal(settled.activeTools, undefined);
+  assert.equal(listeners.size, 0, "the run stops following the child's events");
+  text = (await getResult.execute("get", { agent_id: "child" })).content[0].text;
+  assert.equal(text, "Subagent child completed.\n\ndone");
 });

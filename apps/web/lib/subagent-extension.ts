@@ -10,9 +10,11 @@ import {
 import {
   defaultSubagentProfileName,
   SUBAGENT_CONTROL_TOOL_NAMES,
+  type SubagentActiveTool,
   type SubagentProfile,
   type SubagentRunInfo,
 } from "./subagents";
+import { formatTurnDuration } from "./turn-duration";
 import { MAX_SUBAGENT_INPUT_BYTES, MAX_SUBAGENT_INPUT_FILES } from "./subagent-input";
 import { agentModelDescription, LEVELS_TEXT, parseThinkingLevel, referenceInScope } from "./subagent-model-scope";
 import { subagentRolesText } from "./subagent-roles";
@@ -272,9 +274,22 @@ function worktreeOutcomeText(run: SubagentRunInfo): string | undefined {
   return `Its worktree is still at ${where}, not touched: removing it failed: ${reason}`;
 }
 
-export function subagentFinalText(run: SubagentRunInfo): string {
+/**
+ * What a running child is doing, so a parent that inspects it can tell a long tool call (a hung
+ * command) from progress; nothing when the run's tools are unknown (no live run).
+ */
+function activeToolsText(activeTools: readonly SubagentActiveTool[] | undefined, now: number): string {
+  if (activeTools === undefined) return "";
+  if (activeTools.length === 0) return " No tool call is in progress.";
+  const elapsed = (tool: SubagentActiveTool) => formatTurnDuration(now - Date.parse(tool.startedAt));
+  if (activeTools.length === 1) return ` Active tool call: ${activeTools[0].name}, running for ${elapsed(activeTools[0])}.`;
+  return ` Active tool calls: ${activeTools.map((tool) => `${tool.name} (${elapsed(tool)})`).join(", ")}.`;
+}
+
+/** `now` dates a running run's active tool calls. */
+export function subagentFinalText(run: SubagentRunInfo, now = Date.now()): string {
   if (run.status === "queued" || run.status === "starting" || run.status === "running") {
-    return `Subagent ${run.sessionId} is ${run.status}.`;
+    return `Subagent ${run.sessionId} is ${run.status}.${run.status === "running" ? activeToolsText(run.activeTools, now) : ""}`;
   }
   // Keep the session ID in the text: the model only sees `content`, never `details`, and needs it for `resume` / `get_subagent_result`.
   // Where it worked (another repository, a worktree) follows the status, before the subagent's own words.
@@ -459,9 +474,13 @@ export function createSubagentExtension(
             const run = await waitForSubagent(() => execution.completion, timeoutMs, signal);
             if (!run) {
               notifyOnCompletion(execution);
+              // The run map's view names the tool a running child is in; the updates do not. A run
+              // that settled meanwhile is left to its notification, so its report is not given twice.
+              const live = await runtime.get(execution.run.sessionId).catch(() => null);
+              const shown = live && !TERMINAL_SUBAGENT_STATUSES.has(live.status) ? live : latestRun ?? execution.run;
               return {
-                content: [{ type: "text", text: `${waitTimeoutText(latestRun ?? execution.run, execution.run.sessionId, timeoutMs)} Its completion report will arrive automatically.` }],
-                details: subagentToolDetails(latestRun ?? execution.run),
+                content: [{ type: "text", text: `${waitTimeoutText(shown, execution.run.sessionId, timeoutMs)} Its completion report will arrive automatically.` }],
+                details: subagentToolDetails(shown),
               };
             }
             return {

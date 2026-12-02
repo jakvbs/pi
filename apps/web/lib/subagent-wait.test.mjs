@@ -49,7 +49,7 @@ for (const resume of [false, true]) {
       value.onUpdate(run({ status: "queued" }));
       return { run: run({ status: "queued" }), completion: completion.promise };
     };
-    const tools = await toolsFor({ start: launch, resume: launch,
+    const tools = await toolsFor({ start: launch, resume: launch, async get() { return run(); },
       async notifyParent(value) { notifications.push(value); },
     });
     const parent = new AbortController();
@@ -88,6 +88,39 @@ for (const resume of [false, true]) {
   });
 }
 
+test("an expired foreground Agent wait names the tool the running child is in", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-01-01T00:10:00Z") });
+  const completion = deferred();
+  const startedAt = new Date(Date.parse("2026-01-01T00:10:00Z") + SUBAGENT_WAIT_TIMEOUT_MS - 185_000).toISOString();
+  const tools = await toolsFor({
+    async start() { return { run: run(), completion: completion.promise }; },
+    async get() { return run({ activeTools: [{ toolCallId: "call-1", name: "bash", startedAt }] }); },
+    async notifyParent() {},
+  });
+  const pending = tools.get("Agent").execute("call", { prompt: "Inspect", description: "Inspect" }, undefined, undefined, {});
+  await flush();
+  t.mock.timers.tick(SUBAGENT_WAIT_TIMEOUT_MS);
+  const result = await pending;
+  assert.match(result.content[0].text, /Wait budget exhausted \(1800 seconds\)\. Subagent child-wait is running\. Active tool call: bash, running for 3m 5s\. Only the wait ended/);
+  assert.equal(result.details.status, "running");
+  completion.resolve(run({ status: "completed" }));
+});
+
+test("an expired get_subagent_result wait names the tool the running child is in", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-01-01T00:10:00Z") });
+  const startedAt = "2026-01-01T00:09:00Z";
+  const tools = await toolsFor({
+    async get() { return run({ activeTools: [{ toolCallId: "call-1", name: "bash", startedAt }] }); },
+    markResultConsumed() { throw new Error("a running run is not consumed"); },
+  });
+  const pending = tools.get("get_subagent_result").execute("call", { agent_id: "child-wait", wait: true, wait_timeout: 60 });
+  await flush();
+  t.mock.timers.tick(60_000);
+  const result = await pending;
+  // The child entered bash a minute before the wait began, so two minutes have passed at expiry.
+  assert.match(result.content[0].text, /Subagent child-wait is running\. Active tool call: bash, running for 2m 0s\./);
+});
+
 test("the default budget is 30 minutes and both tools expose an optional integer wait_timeout", async () => {
   assert.equal(SUBAGENT_WAIT_TIMEOUT_MS, 30 * 60_000);
   const tools = await toolsFor({});
@@ -110,7 +143,7 @@ for (const resume of [false, true]) {
         childSignal = request.signal;
         return { run: run(), completion: completion.promise };
       };
-      const tools = await toolsFor({ start: launch, resume: launch,
+      const tools = await toolsFor({ start: launch, resume: launch, async get() { return run(); },
         async notifyParent(value) { notifications.push(value); },
       });
       const pending = tools.get("Agent").execute("call", {
