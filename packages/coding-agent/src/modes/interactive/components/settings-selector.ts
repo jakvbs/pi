@@ -584,7 +584,7 @@ export class SettingsSelectorComponent extends Container {
 			{
 				id: "collapse-changelog",
 				label: "Collapse changelog",
-				description: "Show condensed changelog after updates",
+				description: "Show condensed extension changelogs after updates",
 				currentValue: config.collapseChangelog ? "true" : "false",
 				values: ["true", "false"],
 			},

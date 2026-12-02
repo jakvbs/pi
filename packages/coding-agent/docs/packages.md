@@ -60,7 +60,7 @@ Paths are relative to the package root. Arrays accept glob patterns and exclusio
 
 ## Show a changelog
 
-When a package's version changes, Pi can show what changed. On the next fresh launch, Pi reads the package changelog and shows entries newer than the last seen version under "Extension Updates", the same way it shows its own changelog. The first time Pi sees a package, it records the version without showing anything.
+When a package's version changes, Pi can show what changed. On the next fresh launch, Pi reads the package changelog and shows entries newer than the last seen version under "Extension Updates". The first time Pi sees a package, it records the version without showing anything.
 
 This applies to packages that load at least one extension. Packages that only provide skills, prompt templates, or themes do not show a changelog.
 
@@ -76,7 +76,7 @@ By default Pi reads `CHANGELOG.md` from the package root. Point `pi.changelogPat
 }
 ```
 
-Use version headings in the same format as Pi's changelog, such as `## [1.2.0]` or `## 1.2.0 - 2026-01-01`. Entries are matched against the `version` field in `package.json`, so a package only shows a changelog when that field increases. The `collapseChangelog` setting condenses the section to one line per package, such as `Updated my-pi-package to v1.2.0.` Unlike Pi's own changelog, `/changelog` does not show package changelogs, so read the package's changelog file or repository for details.
+Use version headings such as `## [1.2.0]` or `## 1.2.0 - 2026-01-01`. Entries are matched against the `version` field in `package.json`, so a package only shows a changelog when that field increases. The `collapseChangelog` setting condenses the section to one line per package, such as `Updated my-pi-package to v1.2.0.` Read the package's changelog file or repository for details.
 
 ## Declare dependencies
 

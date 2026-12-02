@@ -168,6 +168,6 @@ Built-in extensions are named `builtin:<name>` in `extensions`. They load by def
 
 | Setting | Type | Default | Description |
 |---|---|---|---|
-| `collapseChangelog` | boolean | `false` | Show a condensed changelog after an update. Also condenses extension package changelogs to one line per package. |
+| `collapseChangelog` | boolean | `false` | Condense extension package changelogs after an update to one line per package. |
 | `enableAnalytics` | boolean | `false` | Opt in to analytics data sharing. Currently used only by the experimental first-run setup. |
 | `warnings.anthropicExtraUsage` | boolean | `true` | Warn when Anthropic subscription authentication may use paid extra usage. |

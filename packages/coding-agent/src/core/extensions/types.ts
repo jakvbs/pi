@@ -1563,8 +1563,7 @@ export interface MessageRenderOptions extends KeybindingHints {
  * - `user`, `assistant`, `assistant-thinking`: transcript messages (the default types of a transformer)
  * - `custom`: custom messages without a custom renderer, and expanded skill blocks (their content, without Pi's header)
  * - `summary`: expanded branch and compaction summaries (the summary, without Pi's header)
- * - `changelog`: Pi's changelog ("What's New" and `/changelog`), the "Extension Updates" notice, and the release note of
- *   the "Update Available" notice
+ * - `changelog`: package changelogs in the startup "Extension Updates" notice
  */
 export type MarkdownMessageType = "user" | "assistant" | "assistant-thinking" | "custom" | "summary" | "changelog";
 

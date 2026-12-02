@@ -1808,7 +1808,7 @@ By default a transformer runs on normal user text, assistant text, and thinking 
 | `"user"`, `"assistant"`, `"assistant-thinking"` | Transcript messages (default) |
 | `"custom"` | Custom messages from `pi.sendMessage()` without a registered message renderer, and expanded skill blocks (their content, without Pi's header) |
 | `"summary"` | Expanded branch and compaction summaries (the summary, without Pi's header) |
-| `"changelog"` | Pi's changelog ("What's New" at startup and `/changelog`), the startup "Extension Updates" notice, and the release note of the "Update Available" notice |
+| `"changelog"` | Package changelogs in the startup "Extension Updates" notice |
 
 The transformer receives the Markdown string and a context with:
 
