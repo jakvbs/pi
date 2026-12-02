@@ -1,7 +1,7 @@
 [upstream]
 	url = https://github.com/light4/pi-prompt-history
 	branch = main
-	commit = 995b7dec6459bc3e50bb672cde17e15e84cfad9a
+	commit = 1997925d3542d33b7975db8df02a3fe22e6c2997
 	exclude = .github
 	exclude = pnpm-lock.yaml
 	exclude = pnpm-workspace.yaml

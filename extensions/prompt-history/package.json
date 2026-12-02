@@ -1,6 +1,6 @@
 {
   "name": "@light4/pi-prompt-history",
-  "version": "0.3.6",
+  "version": "0.3.7",
   "description": "Fuzzy prompt history for Pi",
   "type": "module",
   "keywords": [
