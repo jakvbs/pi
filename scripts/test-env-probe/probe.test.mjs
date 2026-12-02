@@ -5,18 +5,31 @@ import { join } from "node:path";
 import { test } from "vitest";
 
 // Run by scripts/test-env.test.mjs under each package's Vitest config. It does what a test of pi's code does (write
-// under the home directory) and reports what a test worker and its child processes get.
-test("report the home of a test worker", () => {
-	const startHome = process.env.PI_TEST_HOME_PROBE_START_HOME;
-	const printHome = ["-p", "require('node:os').homedir()"];
+// under the home directory, start a child process) and reports what a test worker and its child get.
+const printChild = `JSON.stringify({
+	pid: process.pid,
+	homedir: require("node:os").homedir(),
+	noLocalLlm: process.env.PI_NO_LOCAL_LLM,
+	forceColor: process.env.FORCE_COLOR,
+	nodeOptions: process.env.NODE_OPTIONS,
+})`;
+
+test("report the environment of a test worker", () => {
+	const startHome = process.env.PI_TEST_ENV_PROBE_START_HOME;
 	writeFileSync(join(homedir(), "written-by-a-test"), "");
 	writeFileSync(
-		process.env.PI_TEST_HOME_PROBE_REPORT,
+		process.env.PI_TEST_ENV_PROBE_REPORT,
 		JSON.stringify({
-			homedir: homedir(),
-			childHomedir: execFileSync(process.execPath, printHome, { encoding: "utf8" }).trim(),
+			worker: {
+				pid: process.pid,
+				homedir: homedir(),
+				noLocalLlm: process.env.PI_NO_LOCAL_LLM,
+				forceColor: process.env.FORCE_COLOR,
+				nodeOptions: process.env.NODE_OPTIONS,
+			},
+			child: JSON.parse(execFileSync(process.execPath, ["-p", printChild], { encoding: "utf8" })),
 			variablesPointingAtStartHome: Object.keys(process.env).filter(
-				(name) => name !== "PI_TEST_HOME_PROBE_START_HOME" && process.env[name].startsWith(startHome),
+				(name) => name !== "PI_TEST_ENV_PROBE_START_HOME" && process.env[name].startsWith(startHome),
 			),
 		}),
 	);
