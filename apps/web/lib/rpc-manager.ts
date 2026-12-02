@@ -2,7 +2,8 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { createAgentSessionFromServices, createAgentSessionServices, createEventBus, getAgentDir, initTheme, SessionManager, SettingsManager, Theme, type ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager as TuiKeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { randomUUID } from "crypto";
-import { existsSync, statSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, statSync, writeFileSync } from "fs";
+import { dirname } from "path";
 import { isDeepStrictEqual } from "util";
 import { validateAgentImages } from "./image-attachments";
 import { EXTENSION_REPORTED_CODE } from "./agent-client";
@@ -1325,6 +1326,8 @@ export class AgentSessionWrapper {
     const content = [header, ...manager.getEntries()]
       .map((entry) => JSON.stringify(entry))
       .join("\n") + "\n";
+    // pi creates the session directory only with its own first write, which a new project has not had.
+    mkdirSync(dirname(sessionFile), { recursive: true });
     writeFileSync(sessionFile, content, { encoding: "utf8", flag: "wx" });
 
     // Pi delays the first flush until a user or assistant message exists.
@@ -1765,6 +1768,7 @@ export class AgentSessionWrapper {
             const content = [header, ...forkedManager.getEntries()]
               .map((forkedEntry) => JSON.stringify(forkedEntry))
               .join("\n") + "\n";
+            mkdirSync(dirname(newSessionFile), { recursive: true });
             writeFileSync(newSessionFile, content, { encoding: "utf8", flag: "wx" });
           }
 

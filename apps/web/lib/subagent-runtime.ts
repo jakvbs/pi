@@ -56,8 +56,8 @@ import {
 import { findSubagentRole, withRoleReading, type SubagentRole } from "./subagent-roles";
 import { addWorktree, getCheckoutRoot, removeWorktree } from "./worktree";
 import { randomUUID } from "node:crypto";
-import { existsSync, writeFileSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute } from "node:path";
 
 interface HostSession {
   readonly inner: AgentSessionLike;
@@ -555,12 +555,15 @@ function parentContextText(parent: HostSession): string {
  * child's wrapper was released, `get_subagent_result` and `resume` answered `Subagent not found`
  * for an id the parent had been given, and the session left the sidebar. Write the file when the
  * child is dispatched; `setSessionFile()` reloads it, so pi appends every later entry to it.
+ * pi creates the session directory only with its own first write, so a child in a new cwd
+ * (an isolated worktree) has none yet.
  */
 function persistChildSession(sessionManager: SessionManager): void {
   const sessionFile = sessionManager.getSessionFile();
   const header = sessionManager.getHeader();
   if (!sessionFile || !header || existsSync(sessionFile)) return;
   const lines = [header, ...sessionManager.getEntries()].map((entry) => JSON.stringify(entry));
+  mkdirSync(dirname(sessionFile), { recursive: true });
   writeFileSync(sessionFile, `${lines.join("\n")}\n`, { flag: "wx" });
   sessionManager.setSessionFile(sessionFile);
 }
