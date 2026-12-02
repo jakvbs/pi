@@ -25,6 +25,10 @@ const MAX_TIMEOUT_MS = 2_147_483_647;
 const STRUCTURED_OUTPUT_MAX_BYTES = 1024 * 1024;
 
 const MAX_TIMEOUT_SECONDS = MAX_TIMEOUT_MS / 1000;
+/** Seconds without stdout/stderr output after which a command run without `timeout` is stopped. */
+export const DEFAULT_SHELL_IDLE_TIMEOUT_SECONDS = 180;
+/** Seconds after which a command run without `timeout` is stopped even while it keeps writing output. */
+export const DEFAULT_SHELL_TIMEOUT_SECONDS = 1800;
 
 function resolveTimeoutMs(timeout: number | undefined): number | undefined {
 	if (timeout === undefined) return undefined;
@@ -41,7 +45,12 @@ function resolveTimeoutMs(timeout: number | undefined): number | undefined {
 
 const bashSchema = Type.Object({
 	command: Type.String({ description: "Shell command to execute" }),
-	timeout: Type.Optional(Type.Number({ description: "Timeout in seconds (optional, no default timeout)" })),
+	timeout: Type.Optional(
+		Type.Number({
+			description:
+				"Timeout in seconds (optional). Without it, the command is stopped after a period without output or a long total run time; set it for commands that legitimately run long without output.",
+		}),
+	),
 });
 
 export const bashToolSystemPromptContribution = {
@@ -266,6 +275,16 @@ export interface BashToolOptions {
 	spawnHook?: BashSpawnHook;
 	/** Estimated tokens of output one call returns. Default: the `toolOutputMaxTokens` default. */
 	maxOutputTokens?: number;
+	/**
+	 * Seconds without output after which a call without `timeout` is stopped.
+	 * Default: {@link DEFAULT_SHELL_IDLE_TIMEOUT_SECONDS}. An explicit `timeout` disables it.
+	 */
+	idleTimeout?: number;
+	/**
+	 * Total seconds after which a call without `timeout` is stopped, even while it writes output.
+	 * Default: {@link DEFAULT_SHELL_TIMEOUT_SECONDS}. An explicit `timeout` replaces it.
+	 */
+	defaultTimeout?: number;
 }
 
 export type BashRenderState = {
@@ -293,12 +312,14 @@ export function createShellToolDefinition(
 	const commandPrefix = options?.commandPrefix;
 	const exposeSessionEnvironment = options?.exposeSessionEnvironment ?? true;
 	const spawnHook = options?.spawnHook;
+	const idleTimeout = options?.idleTimeout ?? DEFAULT_SHELL_IDLE_TIMEOUT_SECONDS;
+	const defaultTimeout = options?.defaultTimeout ?? DEFAULT_SHELL_TIMEOUT_SECONDS;
 	// The status line, such as the exit code, follows the limited output.
 	const maxBytes = toolOutputBudgetBytes(options?.maxOutputTokens);
 	return {
 		name: config.name,
 		label: config.label,
-		description: `Execute a ${config.shellName} command in the current working directory. Returns stdout and stderr. Output is truncated to its first ${Math.floor(maxBytes / 1024)}KB; the full output is then saved to a temp file you can read or grep. Optionally provide a timeout in seconds.`,
+		description: `Execute a ${config.shellName} command in the current working directory. Returns stdout and stderr. Output is truncated to its first ${Math.floor(maxBytes / 1024)}KB; the full output is then saved to a temp file you can read or grep. Optionally provide a timeout in seconds. Without one, the command is stopped after ${idleTimeout} seconds without output or ${defaultTimeout} seconds in total; give a timeout for commands that legitimately run longer without output.`,
 		promptSnippet: config.promptSnippet,
 		promptGuidelines: exposeSessionEnvironment && config.promptGuidelines ? [...config.promptGuidelines] : undefined,
 		parameters: bashSchema,
@@ -366,7 +387,30 @@ export function createShellToolDefinition(
 				onUpdate({ content: [], details: undefined });
 			}
 
+			// Without an explicit timeout, a command that writes nothing for `idleTimeout` seconds is stopped
+			// through this controller, so it ends like an abort: the operations kill the process tree.
+			const explicitTimeout = timeout !== undefined;
+			const idleController = explicitTimeout ? undefined : new AbortController();
+			const forwardAbort = () => idleController?.abort();
+			let idleTimedOut = false;
+			let idleTimer: NodeJS.Timeout | undefined;
+			let lastOutputAt = 0;
+			const idleTimeoutMs = idleTimeout * 1000;
+			// Re-armed for the remaining silence instead of reset on every chunk, so chatty output costs no timer churn.
+			const armIdleTimer = (delayMs: number) => {
+				idleTimer = setTimeout(() => {
+					const silentMs = performance.now() - lastOutputAt;
+					if (silentMs < idleTimeoutMs) {
+						armIdleTimer(idleTimeoutMs - silentMs);
+						return;
+					}
+					idleTimedOut = true;
+					idleController?.abort();
+				}, delayMs);
+			};
+
 			const handleData = (data: Buffer) => {
+				lastOutputAt = performance.now();
 				if (!acceptingOutput) return;
 				output.append(data);
 				scheduleOutputUpdate();
@@ -400,21 +444,33 @@ export function createShellToolDefinition(
 			};
 
 			const appendStatus = (text: string, status: string) => `${text ? `${text}\n\n` : ""}${status}`;
+			const idleTimeoutStatus = `Command produced no output for ${idleTimeout} seconds and was stopped (the idle limit for commands without a timeout). If it legitimately runs longer without output, rerun it with an explicit timeout in seconds.`;
 			const startedAt = performance.now();
 
 			try {
 				let exitCode: number | null;
 				try {
-					const result = await ops.exec(spawnContext.command, spawnContext.cwd, {
+					if (idleController) {
+						if (signal?.aborted) idleController.abort();
+						else signal?.addEventListener("abort", forwardAbort, { once: true });
+						lastOutputAt = performance.now();
+						armIdleTimer(idleTimeoutMs);
+					}
+					const execution = ops.exec(spawnContext.command, spawnContext.cwd, {
 						onData: handleData,
-						signal,
-						timeout,
+						signal: idleController?.signal ?? signal,
+						timeout: explicitTimeout ? timeout : defaultTimeout,
 						env: spawnContext.env,
 					});
+					// Stop the idle timer once the command settles, so the awaits below cannot report it idle.
+					const result = await execution.finally(() => clearTimeout(idleTimer));
 					exitCode = result.exitCode;
 				} catch (err) {
 					const snapshot = await finishOutput();
 					const { text } = formatOutput(snapshot, "");
+					if (idleTimedOut) {
+						throw new Error(appendStatus(text, idleTimeoutStatus));
+					}
 					if (err instanceof Error && err.message === "aborted") {
 						throw new Error(appendStatus(text, "Command aborted"));
 					}
@@ -426,6 +482,9 @@ export function createShellToolDefinition(
 							// were still writing output when the timeout hit (#11613).
 							status += `. The shell exited with code ${err.shellExit.exitCode} after ${err.shellExit.afterSeconds} seconds, but background processes it started kept writing output until the timeout.`;
 						}
+						if (!explicitTimeout) {
+							status += `${err instanceof ShellTimeoutError && err.shellExit ? "" : "."} This is the total limit for commands without a timeout. If it legitimately needs longer, rerun it with an explicit timeout in seconds.`;
+						}
 						throw new Error(appendStatus(text, status));
 					}
 					throw err;
@@ -433,6 +492,10 @@ export function createShellToolDefinition(
 
 				const snapshot = await finishOutput();
 				const { text: outputText, details } = formatOutput(snapshot);
+				// Custom operations may resolve instead of rejecting once aborted.
+				if (idleTimedOut) {
+					throw new Error(appendStatus(formatOutput(snapshot, "").text, idleTimeoutStatus));
+				}
 				const fullOutput = await output.readFullOutput(STRUCTURED_OUTPUT_MAX_BYTES);
 				if (exitCode === null) {
 					throw new Error(appendStatus(outputText, "Command terminated without an exit code"));
@@ -461,6 +524,8 @@ export function createShellToolDefinition(
 				return { content: [{ type: "text", text: outputText }], details, structuredContent };
 			} finally {
 				clearUpdateTimer();
+				if (idleTimer) clearTimeout(idleTimer);
+				signal?.removeEventListener("abort", forwardAbort);
 			}
 		},
 		...createShellRenderers(config.prompt),
