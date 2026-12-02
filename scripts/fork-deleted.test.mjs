@@ -159,42 +159,6 @@ test("resolve removes modify/delete conflicts and new upstream files of deleted 
 	assert.equal(git("status", "--porcelain"), "");
 });
 
-test("resolve takes upstream's side of a packages/*/CHANGELOG.md both sides changed", async (t) => {
-	const { git, read, run } = await merging(
-		t,
-		{
-			"CHANGELOG.md": "base\n",
-			"packages/both/CHANGELOG.md": "base\n",
-			"packages/clean/CHANGELOG.md": "base\n",
-			"packages/dropped/CHANGELOG.md": "base\n",
-		},
-		{
-			"CHANGELOG.md": "upstream\n",
-			"packages/both/CHANGELOG.md": "upstream\n",
-			"packages/added/CHANGELOG.md": "upstream\n",
-			"packages/clean/CHANGELOG.md": "upstream\n",
-			"packages/dropped/CHANGELOG.md": null,
-		},
-		{
-			"CHANGELOG.md": "fork\n",
-			"packages/both/CHANGELOG.md": "fork\n",
-			"packages/added/CHANGELOG.md": "fork\n",
-			"packages/dropped/CHANGELOG.md": "fork\n",
-		},
-	);
-	assert.match(git("status", "--porcelain"), /^UU packages\/both\/CHANGELOG\.md$/m);
-	assert.match(git("status", "--porcelain"), /^AA packages\/added\/CHANGELOG\.md$/m);
-
-	const resolved = run("resolve");
-	assert.equal(resolved.status, 0, resolved.stderr);
-	assert.match(resolved.stdout, /packages\/added\/CHANGELOG\.md\n {2}packages\/both\/CHANGELOG\.md/);
-	assert.equal(await read("packages/both/CHANGELOG.md"), "upstream\n");
-	assert.equal(await read("packages/added/CHANGELOG.md"), "upstream\n");
-	assert.equal(git("diff", "--cached", "--name-only", "upstream", "--", "packages/both", "packages/added", "packages/clean"), "");
-	// A CHANGELOG outside packages/* and one that upstream deleted stay for whoever resolves the merge.
-	assert.equal(git("diff", "--name-only", "--diff-filter=U"), "CHANGELOG.md\npackages/dropped/CHANGELOG.md");
-});
-
 test("resolve regenerates a conflicted package-lock.json from the fork's side", async (t) => {
 	const { git, read, run } = await merging(
 		t,
@@ -261,9 +225,9 @@ test("resolve leaves the lockfile unmerged while a package.json is unmerged and 
 test("resolve fails and leaves the lockfile unmerged when npm fails", async (t) => {
 	const { git, read, run } = await merging(
 		t,
-		{ "package.json": '{"version":"1"}\n', "package-lock.json": '{"from":"base"}\n', "packages/kept/CHANGELOG.md": "base\n" },
-		{ "package.json": '{"version":"2"}\n', "package-lock.json": '{"from":"upstream"}\n', "packages/kept/CHANGELOG.md": "upstream\n" },
-		{ "package-lock.json": '{"from":"fork"}\n', "packages/kept/CHANGELOG.md": "fork\n" },
+		{ "package.json": '{"version":"1"}\n', "package-lock.json": '{"from":"base"}\n' },
+		{ "package.json": '{"version":"2"}\n', "package-lock.json": '{"from":"upstream"}\n' },
+		{ "package-lock.json": '{"from":"fork"}\n' },
 	);
 	const conflict = /^<<<<<<< .+\n\{"from":"fork"\}\n=======\n\{"from":"upstream"\}\n>>>>>>> .+\n$/;
 	assert.match(await read("package-lock.json"), conflict);
@@ -273,9 +237,8 @@ test("resolve fails and leaves the lockfile unmerged when npm fails", async (t) 
 	assert.match(failed.stderr, /npm error network request failed/);
 	assert.match(failed.stderr, /fork-deleted\.mjs resolve again/);
 	// The conflict is back in place of npm's half-written file, and what resolved before npm ran stays staged.
-	assert.equal(git("status", "--porcelain"), "UU package-lock.json\nM  package.json\nM  packages/kept/CHANGELOG.md");
+	assert.equal(git("status", "--porcelain"), "UU package-lock.json\nM  package.json");
 	assert.match(await read("package-lock.json"), conflict);
-	assert.equal(await read("packages/kept/CHANGELOG.md"), "upstream\n");
 
 	const resolved = run("resolve");
 	assert.equal(resolved.status, 0, resolved.stderr);
@@ -345,7 +308,7 @@ test("resolve does nothing outside a merge and in a merge that leaves it nothing
 		"fork-deleted.txt": "packages/gone\n",
 		"package.json": '{"version":"1"}\n',
 		"package-lock.json": '{"from":"base"}\n',
-		"packages/kept/CHANGELOG.md": "base\n",
+		"packages/kept/README.md": "base\n",
 		"packages/kept/index.ts": "base\n",
 	};
 	const outside = await setup(t, files);
@@ -354,11 +317,11 @@ test("resolve does nothing outside a merge and in a merge that leaves it nothing
 	assert.equal(idle.stdout, "Nothing to resolve.\n");
 	assert.equal(outside.git("status", "--porcelain"), "");
 
-	// Upstream's lockfile and CHANGELOG merge cleanly, a conflict elsewhere is not the script's, and no package.json changed.
+	// Upstream's lockfile and README merge cleanly, a conflict elsewhere is not the script's, and no package.json changed.
 	const { git, read, run } = await merging(
 		t,
 		files,
-		{ "package-lock.json": '{"from":"upstream"}\n', "packages/kept/CHANGELOG.md": "upstream\n", "packages/kept/index.ts": "upstream\n" },
+		{ "package-lock.json": '{"from":"upstream"}\n', "packages/kept/README.md": "upstream\n", "packages/kept/index.ts": "upstream\n" },
 		{ "packages/kept/index.ts": "fork\n" },
 	);
 	const status = git("status", "--porcelain");

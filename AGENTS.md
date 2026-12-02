@@ -88,7 +88,6 @@ Upstream changes arrive through an occasional merge into a run branch based on `
 1. `git fetch upstream && git merge --no-commit upstream/main`.
 2. `node scripts/fork-deleted.mjs resolve` settles what needs no judgement:
    - `git rm`s what the merge brought back of the upstream paths the fork deleted (patterns in `fork-deleted.txt`), both modify/delete conflicts and new upstream files.
-   - Takes upstream's side of each `packages/*/CHANGELOG.md` that both sides changed.
    - Regenerates a conflicted root `package-lock.json` from the fork's side with `npm install --package-lock-only --ignore-scripts`, and refreshes a cleanly merged one when the merge changed a `package.json`. Before that it pins each workspace's dependencies on workspace packages to the versions those packages now have (`apps/web/package.json` after an upstream release). While a `package.json` is unmerged it does neither and lists them.
 3. Resolve the remaining conflicts, `package.json` files first, and run `resolve` again if it left the lockfile. Run `npm run check` (`check:fork-deleted` fails while a deleted path is tracked) and the tests, commit with `PI_ALLOW_LOCKFILE_CHANGE=1` when the lockfile changed, and deliver (section Delivery).
 
@@ -130,7 +129,7 @@ For testing pi's interactive mode, load and follow [.pi/skills/interactive-testi
 
 ## Changelog
 
-The fork writes no CHANGELOG entries: `packages/*/CHANGELOG.md` belong to upstream, and a fork edit that conflicts at an upstream merge is dropped there (section Fork). Describe fork changes in commit messages.
+The fork keeps no package changelogs: `packages/*/CHANGELOG.md` are listed in `fork-deleted.txt`, so an upstream merge removes them (section Fork). Describe fork changes in commit messages.
 
 ## User Override
 

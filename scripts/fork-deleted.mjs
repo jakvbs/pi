@@ -2,8 +2,8 @@
 // Keeps the upstream paths the fork deleted deleted: `check` fails while one is tracked, `resolve` removes them after
 // a merge of upstream/main. The patterns come from fork-deleted.txt (paths of upstream/main) and from the `exclude`
 // keys of every extensions/*/UPSTREAM and apps/*/UPSTREAM (paths of that tree, which extensions/upstream.mjs drops
-// on import). During a merge `resolve` also settles what else needs no judgement: a packages/*/CHANGELOG.md takes
-// upstream's side, workspace packages are pinned to their versions and the root package-lock.json is regenerated.
+// on import). During a merge `resolve` also settles what else needs no judgement: workspace packages are pinned to
+// their versions and the root package-lock.json is regenerated.
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -12,9 +12,8 @@ import { lockfile, manifests, pinWorkspaceVersions, regenerateLockfile } from ".
 
 const usage = `Usage:
   node scripts/fork-deleted.mjs check     fail when a tracked file matches a fork-deleted pattern
-  node scripts/fork-deleted.mjs resolve   after git merge --no-commit upstream/main: git rm every file that matches one,
-                                          take upstream's side of each conflicted packages/*/CHANGELOG.md and,
-                                          once every package.json is merged, pin workspace packages to their
+  node scripts/fork-deleted.mjs resolve   after git merge --no-commit upstream/main: git rm every file that matches one
+                                          and, once every package.json is merged, pin workspace packages to their
                                           versions and regenerate package-lock.json`;
 
 const rerun = "node scripts/fork-deleted.mjs resolve";
@@ -41,25 +40,10 @@ if (command === "check") {
 		});
 		console.log(`Removed ${files.length} fork-deleted file(s):\n${list(files)}`);
 	}
-	// Only a merge has an incoming side (MERGE_HEAD) and merged package.json files.
+	// Only a merge (MERGE_HEAD) has merged package.json files.
 	const merging = spawnSync("git", ["rev-parse", "--quiet", "--verify", "MERGE_HEAD"], { cwd: root }).status === 0;
-	// The fork writes no CHANGELOG entries, so where both sides have the file upstream's is the whole answer. A side that
-	// deleted it (`DU`, `UD`) decided about the package: that stays unmerged.
-	const changelogs = merging
-		? execFileSync("git", ["status", "--porcelain", "-z", "--untracked-files=no", "--", ":(glob)packages/*/CHANGELOG.md"], {
-				cwd: root,
-				encoding: "utf8",
-			})
-				.split("\0")
-				.filter((entry) => entry.startsWith("UU ") || entry.startsWith("AA "))
-				.map((entry) => entry.slice(3))
-		: [];
-	if (changelogs.length > 0) {
-		execFileSync("git", ["--literal-pathspecs", "checkout", "--quiet", "MERGE_HEAD", "--", ...changelogs], { cwd: root });
-		console.log(`Took upstream's side of ${changelogs.length} CHANGELOG(s):\n${list(changelogs)}`);
-	}
 	const lockfileSettled = merging && settleLockfile();
-	if (files.length === 0 && changelogs.length === 0 && !lockfileSettled) console.log("Nothing to resolve.");
+	if (files.length === 0 && !lockfileSettled) console.log("Nothing to resolve.");
 } else {
 	console.error(usage);
 	process.exit(1);
