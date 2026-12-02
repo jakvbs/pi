@@ -10,7 +10,7 @@ npm run dev   # port 30141 (PORT, HOST override), on the fork's source
 
 `bin/dev-fork.js` preloads the fork's `source-resolver.ts`; the server log's `[pi-web] pi-coding-agent:` line names the SDK entry it loaded. Turbopack would bundle the linked packages, so `next.config.ts` aliases each pi entry pi-web imports to a stub in `lib/pi-runtime/` that `require()`s it at run time; a new pi entry point needs its own stub. Plain `next dev`, `next start` and the `pi-web` launcher do not run in the fork.
 
-Typecheck: `node_modules/.bin/tsc --noEmit` (needs `npm run build` in the fork's root: the pi packages' types come from their `dist/`) · Lint: `npm run lint` (`bin/lint.mjs` hands ESLint pi-web's TypeScript 5, not the root's 7) · Tests: `npm test` (also needs `npm run build`: the tests load the pi packages from `dist/`). Run them with a clean environment: `PI_*` variables of an agent shell break the tests.
+Typecheck: `node_modules/.bin/tsc --noEmit` (needs `npm run build` in the fork's root: the pi packages' types come from their `dist/`) · Lint: `npm run lint` (`bin/lint.mjs` hands ESLint pi-web's TypeScript 5, not the root's 7) · Tests: `npm test`, one file `node bin/test-fork.mjs lib/some.test.mjs` (both need `npm run build`: the tests load the pi packages from `dist/`). `bin/test-fork.mjs` runs `node --test` in a temporary HOME, without the caller's `PI_*` variables, `FORCE_COLOR` and `NODE_OPTIONS` preloads; a bare `node --test` reads and writes the real `~/.pi/agent` and, in an agent shell, loads another checkout's source.
 
 **Never run `next build` during dev**: it pollutes `.next/` and breaks `npm run dev`.
 
