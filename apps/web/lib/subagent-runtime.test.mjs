@@ -1233,7 +1233,7 @@ test("a parent notification shows in the debug snapshot from the moment its deli
 });
 
 /** A resumable child whose prompt the test drives: `emit` sends its session events, `finish` ends the run. */
-function toolTrackingChild() {
+function toolTrackingChild(backgroundTasks) {
   const entries = [
     { type: "custom", customType: "pi-web:subagent", data: {
       version: 1, parentSessionId: "parent", parentSessionPath: "/tmp/parent.jsonl", parentToolCallId: "old-call",
@@ -1256,6 +1256,7 @@ function toolTrackingChild() {
       finish = (text) => { entries.push(assistantReply(text)); running = false; resolve(); };
     }),
     abort: async () => {},
+    ...(backgroundTasks ? { backgroundTasks } : {}),
   };
   const child = { inner: childInner, sessionFile: childInner.sessionFile, cwd: tmpdir(), isAlive: () => true, isRunning: () => running, waitUntilReady: async () => {} };
   const parent = { inner: { sessionManager: { getSessionId: () => "parent" } }, sessionFile: "/tmp/parent.jsonl", cwd: "/tmp", isAlive: () => true, isRunning: () => false, waitUntilReady: async () => {} };
@@ -1334,4 +1335,45 @@ test("get_subagent_result names the tool a running child is in and for how long,
   assert.equal(listeners.size, 0, "the run stops following the child's events");
   text = (await getResult.execute("get", { agent_id: "child" })).content[0].text;
   assert.equal(text, "Subagent child completed.\n\ndone");
+});
+
+test("a parent inspecting a child sees the commands it left running in the background and what they cost", async (t) => {
+  const now = Date.parse("2026-01-01T00:10:00.000Z");
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const tasks = [{
+    id: "bg-1", command: "bun run dev", cwd: "/tmp", pid: 4242, startedAt: now - 252_000, lastOutputAt: now, status: "running",
+    outputTail: "listening", metrics: { processCount: 2, cpuPercent: 98.4, rssBytes: 148 * 1024 * 1024, topCommand: "bun" },
+  }];
+  const backgroundTasks = {
+    hasRunning: () => tasks.some((task) => task.status === "running"),
+    list: async () => tasks.map((task) => ({ ...task })),
+  };
+  const { controller, parent, finish } = toolTrackingChild(backgroundTasks);
+  const getResult = await getSubagentResultTool(controller);
+  const execution = await controller.extensionRuntime.resume({
+    parentContext: parent.inner, parentToolCallId: "new-call", sessionId: "child", task: "continue", description: "Inspect",
+  });
+  await waitForRunning(controller);
+
+  let text = (await getResult.execute("get", { agent_id: "child" })).content[0].text;
+  assert.equal(
+    text,
+    "Subagent child is running. No tool call is in progress. Background task: bg-1 (bun, 2 processes, 98% CPU, 148 MB, running for 4m 12s).",
+  );
+
+  // The task outlives the run: the report says so between the status and the child's words.
+  finish("started the server");
+  await execution.completion;
+  const settled = await controller.get("child");
+  assert.deepEqual(settled.backgroundTasks, [{ id: "bg-1", command: "bun run dev", startedAt: now - 252_000, metrics: tasks[0].metrics }]);
+  text = (await getResult.execute("get", { agent_id: "child" })).content[0].text;
+  assert.equal(
+    text,
+    "Subagent child completed.\n\nBackground task: bg-1 (bun, 2 processes, 98% CPU, 148 MB, running for 4m 12s).\n\nstarted the server",
+  );
+
+  tasks[0].status = "completed";
+  assert.equal((await controller.get("child")).backgroundTasks, undefined);
+  text = (await getResult.execute("get", { agent_id: "child" })).content[0].text;
+  assert.equal(text, "Subagent child completed.\n\nstarted the server");
 });

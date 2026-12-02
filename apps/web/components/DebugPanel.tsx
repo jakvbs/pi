@@ -1256,6 +1256,7 @@ function RunChips({ detail, t }: { detail: DebugSessionDetail; t: Translate }) {
     run.compacting && t("debug.run.compacting"),
     run.queuedMessages > 0 && t("debug.run.queued", { count: run.queuedMessages }),
     run.runningTools > 0 && t("debug.run.tools", { count: run.runningTools }),
+    detail.backgroundTasks.length > 0 && t("debug.run.backgroundTasks", { count: detail.backgroundTasks.length }),
     run.mutatingCommands > 0 && t("debug.run.mutating", { count: run.mutatingCommands }),
     run.replacement && t("debug.run.replacement", { kind: run.replacement }),
     wrapper.extensions === "binding" && `${t("debug.server.extensions")} ${t("debug.server.extensions.binding")}`,

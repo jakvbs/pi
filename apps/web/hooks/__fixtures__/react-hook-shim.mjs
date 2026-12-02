@@ -41,6 +41,12 @@ function effect(fn, deps) {
   if (changed(entry.deps, deps)) { entry.deps = deps; entry.fn = fn; instance.pending.push(entry); }
 }
 export const useEffect = effect;
+// Subscribes once; a change the store announces renders again with the next flush().
+export function useSyncExternalStore(subscribe, getSnapshot) {
+  const instance = current;
+  slot(() => ({ unsubscribe: subscribe(() => { instance.dirty = true; }) }));
+  return getSnapshot();
+}
 export const useLayoutEffect = effect;
 export function renderHook(hook, props) {
   const instance = { slots: [], index: 0, pending: [], dirty: false, props, result: undefined };

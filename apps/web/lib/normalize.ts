@@ -58,3 +58,32 @@ export function normalizeToolCalls(msg: AgentMessage): AgentMessage {
 export function normalizeStreamingToolCalls(msg: AgentMessage): AgentMessage {
   return normalizeAssistantToolCalls(msg, { includeStreamingRawInput: true });
 }
+
+/** pi's message when a command it moved to the background ends by itself (`AgentSession`). */
+export const BACKGROUND_TASK_MESSAGE_TYPE = "background_task";
+
+/** What a `background_task` message's header shows of the ended task, read from its `details`. */
+export interface BackgroundTaskMessageSummary {
+  id: string;
+  command: string;
+  status: string;
+  exitCode: number | null;
+  wallTimeSeconds: number | null;
+}
+
+/**
+ * The ended task in a `background_task` message's `details` (pi's `BackgroundTaskSnapshot`), or null
+ * when they are not that shape: the message comes from the session file, written by any pi version.
+ */
+export function backgroundTaskMessageSummary(details: unknown): BackgroundTaskMessageSummary | null {
+  if (!isRecord(details) || typeof details.id !== "string" || typeof details.command !== "string" || typeof details.status !== "string") {
+    return null;
+  }
+  return {
+    id: details.id,
+    command: details.command,
+    status: details.status,
+    exitCode: typeof details.exitCode === "number" ? details.exitCode : null,
+    wallTimeSeconds: typeof details.wallTimeSeconds === "number" && Number.isFinite(details.wallTimeSeconds) ? details.wallTimeSeconds : null,
+  };
+}

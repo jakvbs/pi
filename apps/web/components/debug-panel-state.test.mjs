@@ -105,6 +105,7 @@ test("only an answer of the snapshot's shape is rendered", () => {
     starting: false,
     providers: null,
     eventStreams: [],
+    backgroundTasks: [],
     subagents: { active: false, runs: [], notifications: [] },
   };
   assert.equal(state.isDebugSnapshotResponse(snapshot({ session: detail })), true);
@@ -230,6 +231,7 @@ function detail(extra = {}) {
     starting: false,
     providers: [],
     eventStreams: [{ holder: MINE, openedAt: SERVER - 5 * MINUTE, connectedAt: SERVER - 5 * MINUTE, lastWriteAt: null, droppedEvents: 0, queuedBytes: 0 }],
+    backgroundTasks: [],
     subagents: { active: false, runs: [], notifications: [] },
     ...extra,
   };

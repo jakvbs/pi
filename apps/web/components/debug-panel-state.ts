@@ -250,6 +250,7 @@ function isDetail(value: unknown): boolean {
     && (value.lifecycle === null || isRecord(value.lifecycle))
     && (value.providers === null || Array.isArray(value.providers))
     && Array.isArray(value.eventStreams)
+    && Array.isArray(value.backgroundTasks)
     && isRecord(subagents) && Array.isArray(subagents.runs) && Array.isArray(subagents.notifications);
 }
 

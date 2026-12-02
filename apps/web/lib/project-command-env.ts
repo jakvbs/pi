@@ -1,4 +1,5 @@
 import {
+  BackgroundTaskManager,
   createBashToolDefinition,
   createLocalBashOperations,
   createLocalPowerShellOperations,
@@ -18,6 +19,13 @@ const POWERSHELL_HOST_EXTENSION_PATH = `<inline:${POWERSHELL_HOST_EXTENSION_NAME
 // Pi's own abort path settles well within this once the process tree is gone.
 const ABORT_SETTLE_GRACE_MS = 1000;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
+/**
+ * The shell tool's description and schema say whether it can move commands to the background, and
+ * the tool is registered while the services are built, before the session that owns the manager
+ * exists. The registered definition is built with this stand-in so it says what `execute` does with
+ * the session's manager; nothing is ever registered on it.
+ */
+const DESCRIPTION_BACKGROUND_TASKS = new BackgroundTaskManager();
 
 type ProjectShellSettings = {
   getShellCommandPrefix(): string | undefined;
@@ -34,6 +42,12 @@ type ProjectCommandBashOperationsOptions = {
 };
 
 type BashExecResult = Awaited<ReturnType<BashOperations["exec"]>>;
+
+/**
+ * The session's background tasks. The session is created after the extension factories run, so a
+ * getter, read when a command runs; without it a quiet command is stopped, as without pi's manager.
+ */
+type BackgroundTasksGetter = () => BackgroundTaskManager | undefined;
 
 const HOST_RUNTIME_VARIABLES = new Set([
   "PORT",
@@ -330,12 +344,15 @@ export function createProjectCommandBashOperations(
 export function createProjectCommandBashExtension(options: {
   cwd: string;
   settings: ProjectShellSettings;
+  getBackgroundTasks?: BackgroundTasksGetter;
 }): InlineExtension {
   return {
     name: HOST_EXTENSION_NAME,
     hidden: true,
     factory: (pi) => {
-      const displayDefinition = createBashToolDefinition(options.cwd);
+      const displayDefinition = createBashToolDefinition(options.cwd, {
+        backgroundTasks: options.getBackgroundTasks ? DESCRIPTION_BACKGROUND_TASKS : undefined,
+      });
       pi.registerTool({
         ...displayDefinition,
         // This stands in for pi's built-in bash, so like it, it is active only when named:
@@ -349,6 +366,7 @@ export function createProjectCommandBashExtension(options: {
             operations: createProjectCommandBashOperations({
               shellPath: options.settings.getShellPath(),
             }),
+            backgroundTasks: options.getBackgroundTasks?.(),
           });
           return executionDefinition.execute(toolCallId, params, signal, onUpdate, context);
         },
@@ -363,13 +381,18 @@ export function createProjectCommandBashExtension(options: {
  * registers `powershell` on every platform and resolves the PowerShell executable only
  * when a command runs, so this needs no platform check either.
  */
-export function createProjectCommandPowerShellExtension(options: { cwd: string }): InlineExtension {
+export function createProjectCommandPowerShellExtension(options: {
+  cwd: string;
+  getBackgroundTasks?: BackgroundTasksGetter;
+}): InlineExtension {
   return {
     name: POWERSHELL_HOST_EXTENSION_NAME,
     hidden: true,
     factory: (pi) => {
       pi.registerTool({
-        ...createPowerShellToolDefinition(options.cwd),
+        ...createPowerShellToolDefinition(options.cwd, {
+          backgroundTasks: options.getBackgroundTasks ? DESCRIPTION_BACKGROUND_TASKS : undefined,
+        }),
         // Active only when named (`defaultTools`, the PowerShell switch, a preset), as pi's own is (#1235).
         defaultActive: false,
         execute(toolCallId, params, signal, onUpdate, context) {
@@ -377,6 +400,7 @@ export function createProjectCommandPowerShellExtension(options: { cwd: string }
             operations: createProjectCommandBashOperations({
               localOperations: createLocalPowerShellOperations(),
             }),
+            backgroundTasks: options.getBackgroundTasks?.(),
           });
           return executionDefinition.execute(toolCallId, params, signal, onUpdate, context);
         },

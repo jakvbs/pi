@@ -1,5 +1,5 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import { createAgentSessionFromServices, createAgentSessionServices, createEventBus, getAgentDir, initTheme, SessionManager, SettingsManager, Theme, type ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { createAgentSessionFromServices, createAgentSessionServices, createEventBus, getAgentDir, initTheme, SessionManager, SettingsManager, Theme, type BackgroundTaskManager, type ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager as TuiKeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { randomUUID } from "crypto";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "fs";
@@ -434,6 +434,7 @@ export class AgentSessionWrapper {
   // A subagent run's wait for session_start (prepareForRun()); Stop ends it.
   private runStartWait: { controller: AbortController; done: Promise<void> } | null = null;
   private unsubscribe: (() => void) | null = null;
+  private unsubscribeBackgroundTasks: (() => void) | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private onDestroyCallback: (() => void) | null = null;
   private shutdownPromise: Promise<void> | null = null;
@@ -649,13 +650,22 @@ export class AgentSessionWrapper {
    * prompt that started during the probe cannot be disposed.
    */
   evictIfDiskAhead(): boolean {
-    if (!this.isAlive() || this.isRunning()) return false;
+    if (!this.isAlive() || this.isRunning() || this.hasRunningBackgroundTasks()) return false;
     const diskLatestId = readLatestSessionEntryId(this.sessionFile);
     if (!diskLatestId || this.inner.sessionManager.getEntry(diskLatestId)) return false;
     if (this.isRunning()) return false;
     this.destroy();
     invalidateSessionListCache();
     return true;
+  }
+
+  /**
+   * A command the shell tools moved to the background still runs. Not part of isRunning(): the
+   * session takes prompts and commands meanwhile, as pi's TUI does, but idle cleanup must not
+   * dispose it, which would kill the command.
+   */
+  hasRunningBackgroundTasks(): boolean {
+    return this.inner.backgroundTasks?.hasRunning() === true;
   }
 
   isChatOnly(): boolean {
@@ -762,6 +772,11 @@ export class AgentSessionWrapper {
       if (event.type === "agent_settled") this.notifyAgentRunCompleteIfIdle();
       this.checkExtensionShutdown();
     });
+    // Pages show the running tasks; the event says only which task started or ended, and the page
+    // reads the list (GET /api/agent/[id]/background-tasks) with fresh resource use.
+    this.unsubscribeBackgroundTasks = this.inner.backgroundTasks?.subscribe((event) => {
+      this.emit({ type: "background_task", kind: event.kind, taskId: event.task.id, status: event.task.status });
+    }) ?? null;
     this.resetIdleTimer();
   }
 
@@ -1327,7 +1342,8 @@ export class AgentSessionWrapper {
       this.idleDeadlineAt = null;
       // A subagent run that waits for a slot (or for session_start) holds this SDK session and will
       // prompt it: disposing it now would leave that run on a dead session that records nothing (#1590).
-      if (!this.forceShutdownOnIdle && (this.isRunning() || getLiveSubagentStatus(this.sessionId) !== undefined || hasActiveSessionLivenessProvider({
+      // Disposing the session kills its background tasks (a dev server, a watcher): they hold it too.
+      if (!this.forceShutdownOnIdle && (this.isRunning() || this.hasRunningBackgroundTasks() || getLiveSubagentStatus(this.sessionId) !== undefined || hasActiveSessionLivenessProvider({
         sessionId: this.sessionId,
         sessionFile: this.sessionFile || undefined,
       }))) {
@@ -2152,6 +2168,7 @@ export class AgentSessionWrapper {
     this.idleDeadlineAt = null;
     if (this.inner.isBashRunning) this.inner.abortBash();
     this.unsubscribe?.();
+    this.unsubscribeBackgroundTasks?.();
     this.cancelExtensionUi();
     this.pendingUiResponses.clear();
     this.pendingUiRequests.clear();
@@ -3780,6 +3797,9 @@ export async function startRpcSession(
     const eventBus = createEventBus();
     const memoryStatus = watchMemoryStatus(eventBus);
     const webPlugins = new WebPluginHost(eventBus);
+    // The shell tools' manager belongs to the session, which exists only after the extensions load.
+    const backgroundTasksRef: { current?: BackgroundTaskManager } = {};
+    const getBackgroundTasks = () => backgroundTasksRef.current;
     const services = await createAgentSessionServices({
       cwd: sessionCwd,
       agentDir,
@@ -3807,8 +3827,9 @@ export async function startRpcSession(
               createProjectCommandBashExtension({
                 cwd: sessionCwd,
                 settings: settingsManager,
+                getBackgroundTasks,
               }),
-              createProjectCommandPowerShellExtension({ cwd: sessionCwd }),
+              createProjectCommandPowerShellExtension({ cwd: sessionCwd, getBackgroundTasks }),
               createSubagentExtension(
                 SUBAGENT_CONTROLLER.extensionRuntime,
                 () => listSubagentProfiles(sessionCwd),
@@ -3914,6 +3935,7 @@ export async function startRpcSession(
         ? subagentToolOptions(subagentResources)
         : toolsOption !== undefined ? { tools: toolsOption } : {}),
     });
+    backgroundTasksRef.current = inner.backgroundTasks;
 
     // A pinned selection replaces only the coding tools of the SDK's initial loadout, which
     // already holds the extension tools pi activates on registration and whatever

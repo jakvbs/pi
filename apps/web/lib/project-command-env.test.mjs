@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
 import {
+  BackgroundTaskManager,
   DefaultResourceLoader,
   createBashToolDefinition,
   createLocalBashOperations,
@@ -356,6 +357,51 @@ test("agent bash reads current shell settings for every execution", async () => 
   assert.equal((await execute()).content[0].text, "first");
   commandPrefix = "export PI_WEB_PREFIX=second";
   assert.equal((await execute()).content[0].text, "second");
+});
+
+test("agent bash hands background commands to the session's manager, as pi's own bash does", async (t) => {
+  const manager = new BackgroundTaskManager();
+  t.after(() => manager.dispose());
+  const settings = { getShellCommandPrefix: () => undefined, getShellPath: () => undefined };
+  // The factory runs while the services are built, before the session (and its manager) exists.
+  let session;
+  const extension = createProjectCommandBashExtension({
+    cwd: process.cwd(),
+    settings,
+    getBackgroundTasks: () => session?.backgroundTasks,
+  });
+  let registeredTool;
+  await extension.factory({ registerTool(tool) { registeredTool = tool; } });
+  assert.equal(
+    registeredTool.description,
+    createBashToolDefinition(process.cwd(), { backgroundTasks: manager }).description,
+    "the model is told what execute does once the session exists",
+  );
+  assert.ok(registeredTool.parameters.properties.background);
+
+  session = { backgroundTasks: manager };
+  const result = await registeredTool.execute("background", { command: "sleep 30", background: true }, undefined, undefined, undefined);
+  assert.match(result.content[0].text, /bg-1/);
+  const [task] = await manager.list();
+  assert.equal(task.status, "running");
+  // The project command operations forward the shell's pid, which the manager samples and kills by.
+  assert.equal(typeof task.pid, "number");
+  const stopped = await manager.stop(task.id);
+  assert.equal(stopped.status, "killed");
+});
+
+test("agent bash without the session's manager keeps the idle stop and refuses background", async () => {
+  const extension = createProjectCommandBashExtension({
+    cwd: process.cwd(),
+    settings: { getShellCommandPrefix: () => undefined, getShellPath: () => undefined },
+  });
+  let registeredTool;
+  await extension.factory({ registerTool(tool) { registeredTool = tool; } });
+  assert.equal(registeredTool.description, createBashToolDefinition(process.cwd()).description);
+  await assert.rejects(
+    registeredTool.execute("no-manager", { command: "true", background: true }, undefined, undefined, undefined),
+    /Background execution is not available/,
+  );
 });
 
 test("direct bash removes host variables and allows explicit project values", async () => {

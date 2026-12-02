@@ -15,6 +15,7 @@ import {
   type SubagentRunInfo,
 } from "./subagents";
 import { formatTurnDuration } from "./turn-duration";
+import { backgroundTaskProgram, formatMegabytes, type BackgroundTaskView } from "./background-tasks";
 import { MAX_SUBAGENT_INPUT_BYTES, MAX_SUBAGENT_INPUT_FILES } from "./subagent-input";
 import { agentModelDescription, LEVELS_TEXT, parseThinkingLevel, referenceInScope } from "./subagent-model-scope";
 import { subagentRolesText } from "./subagent-roles";
@@ -286,14 +287,39 @@ function activeToolsText(activeTools: readonly SubagentActiveTool[] | undefined,
   return ` Active tool calls: ${activeTools.map((tool) => `${tool.name} (${elapsed(tool)})`).join(", ")}.`;
 }
 
-/** `now` dates a running run's active tool calls. */
+/**
+ * The commands a child left running in the background and what each costs, so a parent sees a
+ * server or a runaway process at once: `Background task: bg-1 (bun, 2 processes, 98% CPU, 148 MB,
+ * running for 4m 12s).` Nothing when none run or the child's session is gone.
+ */
+function backgroundTasksText(tasks: readonly BackgroundTaskView[] | undefined, now: number): string | undefined {
+  if (!tasks || tasks.length === 0) return undefined;
+  const describe = (task: BackgroundTaskView) => {
+    const parts = [backgroundTaskProgram(task)];
+    if (task.metrics) {
+      const { processCount, cpuPercent, rssBytes } = task.metrics;
+      parts.push(
+        `${processCount} ${processCount === 1 ? "process" : "processes"}`,
+        `${Math.round(cpuPercent)}% CPU`,
+        `${formatMegabytes(rssBytes)} MB`,
+      );
+    }
+    parts.push(`running for ${formatTurnDuration(Math.max(0, now - task.startedAt))}`);
+    return `${task.id} (${parts.join(", ")})`;
+  };
+  return `${tasks.length === 1 ? "Background task" : "Background tasks"}: ${tasks.map(describe).join(", ")}.`;
+}
+
+/** `now` dates a running run's active tool calls and background tasks. */
 export function subagentFinalText(run: SubagentRunInfo, now = Date.now()): string {
+  const backgroundTasks = backgroundTasksText(run.backgroundTasks, now);
   if (run.status === "queued" || run.status === "starting" || run.status === "running") {
-    return `Subagent ${run.sessionId} is ${run.status}.${run.status === "running" ? activeToolsText(run.activeTools, now) : ""}`;
+    const status = `Subagent ${run.sessionId} is ${run.status}.${run.status === "running" ? activeToolsText(run.activeTools, now) : ""}`;
+    return backgroundTasks ? `${status} ${backgroundTasks}` : status;
   }
   // Keep the session ID in the text: the model only sees `content`, never `details`, and needs it for `resume` / `get_subagent_result`.
-  // Where it worked (another repository, a worktree) follows the status, before the subagent's own words.
-  const location = [run.repo ? `It worked in repository ${run.repo}.` : undefined, worktreeOutcomeText(run)]
+  // Where it worked (another repository, a worktree) and what it left running follow the status, before the subagent's own words.
+  const location = [run.repo ? `It worked in repository ${run.repo}.` : undefined, worktreeOutcomeText(run), backgroundTasks]
     .filter(Boolean).join(" ");
   const withLocation = (status: string) => location ? `${status}\n\n${location}` : status;
   if (run.status === "completed") {
@@ -307,7 +333,10 @@ export function subagentFinalText(run: SubagentRunInfo, now = Date.now()): strin
     const partial = run.result?.trim();
     return partial ? `${stopped}\n\nPartial output:\n\n${partial}` : stopped;
   }
-  if (run.status === "interrupted") return `Subagent ${run.sessionId} was interrupted before completion.`;
+  if (run.status === "interrupted") {
+    const interrupted = `Subagent ${run.sessionId} was interrupted before completion.`;
+    return backgroundTasks ? `${interrupted}\n\n${backgroundTasks}` : interrupted;
+  }
   const failure = withLocation(`Subagent ${run.sessionId} failed: ${run.error ?? "Unknown error"}`);
   // A failed run's text is every answer it gave before the failure, then whatever its last message
   // got out. The answers can be a finished report, written before a turn limit, a provider error on

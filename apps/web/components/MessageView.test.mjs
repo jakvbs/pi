@@ -894,6 +894,32 @@ test("a background subagent's report starts collapsed to its one-line preview un
   assert.match(header(renderMessage({ ...report, customType: "extension", timestamp: 1235 })), /aria-expanded="false"/);
 });
 
+test("pi's background task report shows its output as printed and reads as the ended task when collapsed", (t) => {
+  t.after(clearBlockExpansions);
+  const text = "Background task bg-2 ended.\n\nbg-2: failed with exit code 1 after 12.3s\nCommand: npm test\nOutput (end):\n# 1 failing\n*  expected 2";
+  const report = {
+    role: "custom",
+    customType: "background_task",
+    display: true,
+    timestamp: 4321,
+    content: text,
+    details: { id: "bg-2", command: "npm   test", cwd: "/repo", startedAt: 1, lastOutputAt: 2, status: "failed", exitCode: 1, wallTimeSeconds: 12.3, outputTail: "# 1 failing" },
+  };
+  const header = (html) => html.slice(0, html.indexOf("</button>"));
+
+  const expanded = renderMessage(report);
+  // Not Markdown: the output's `#` and `*` lines stay as the command printed them.
+  assert.match(expanded, /<pre class="background-task-message">Background task bg-2 ended\./);
+  assert.match(expanded, /# 1 failing/);
+  assert.doesNotMatch(expanded, /<h1/);
+  assert.doesNotMatch(expanded, /<li/);
+
+  setBlockExpansion("custom:background_task:4321", false);
+  assert.match(header(renderMessage(report)), /bg-2 · failed · exit 1 · 12s · npm test/);
+  // A report whose details another pi version wrote differently falls back to its text.
+  assert.match(header(renderMessage({ ...report, details: undefined })), /Background task bg-2 ended\./);
+});
+
 test("renders custom-message images as buttons that open a larger preview", () => {
   const html = renderMessage({
     role: "custom",

@@ -33,7 +33,7 @@ export interface DebugWrapperIdle {
   /** `PI_WEB_IDLE_TIMEOUT_MS` in effect; 0 = disabled (Stop still arms its forced deadline). */
   timeoutMs: number;
   /**
-   * When the idle timer fires next. A check, not a close: a run, an extension's liveness
+   * When the idle timer fires next. A check, not a close: a run, a running background task, an extension's liveness
    * provider or a subagent run of this session waiting for its start re-arms a full timeout then, unless `forcedByStop`; a page's lease renewal moves it
    * a full timeout on. Null: not armed.
    */
@@ -132,6 +132,15 @@ export interface DebugParentNotification {
   since: number | null;
 }
 
+/** A running background task of the session: its id, start and resource use, never its command. */
+export interface DebugBackgroundTask {
+  id: string;
+  startedAt: number;
+  processCount: number | null;
+  cpuPercent: number | null;
+  rssBytes: number | null;
+}
+
 export interface DebugSessionDetail {
   sessionId: string;
   wrapper: DebugWrapperSnapshot | null;
@@ -141,6 +150,8 @@ export interface DebugSessionDetail {
   /** Null: the registry predates this server code (dev hot reload) and cannot list. */
   providers: DebugLivenessProvider[] | null;
   eventStreams: DebugEventStream[];
+  /** Commands the shell tools moved to the background; they keep the wrapper from idle cleanup. */
+  backgroundTasks: DebugBackgroundTask[];
   subagents: {
     /** `hasUnsettledSubagentRun()`: what keeps a hidden page's stream open. */
     active: boolean;

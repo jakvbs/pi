@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { buildDebugSnapshot } from "@/lib/debug-snapshot";
+import { buildDebugSnapshot, readDebugBackgroundTasks } from "@/lib/debug-snapshot";
 
 export const dynamic = "force-dynamic";
 // The registries it reads live in this Node process.
@@ -14,5 +14,6 @@ const MAX_SESSION_ID_LENGTH = 512;
 export async function GET(req: Request) {
   const requested = new URL(req.url).searchParams.get("session");
   const sessionId = requested && requested.length <= MAX_SESSION_ID_LENGTH ? requested : null;
-  return NextResponse.json(buildDebugSnapshot(sessionId), { headers: { "Cache-Control": "no-store" } });
+  const backgroundTasks = sessionId ? await readDebugBackgroundTasks(sessionId) : [];
+  return NextResponse.json(buildDebugSnapshot(sessionId, Date.now(), backgroundTasks), { headers: { "Cache-Control": "no-store" } });
 }

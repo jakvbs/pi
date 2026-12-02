@@ -1040,6 +1040,104 @@ html[data-keyboard-open] .terminal-extra-keys {
   background: transparent;
 }
 
+/* Commands running in the background (BackgroundTasksBar): one quiet row each, under the
+   composer like the status shelf, shown only while one runs. */
+.background-tasks-bar {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  min-width: 0;
+  max-height: min(140px, 20dvh);
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.background-task-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 6px 0 12px;
+}
+
+.background-task-row + .background-task-row {
+  border-top: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+}
+
+.background-task-id {
+  flex: 0 0 auto;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.background-task-command {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.background-task-usage {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 10px;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.background-task-stop {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.background-task-stop:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.background-task-stop:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+@media (max-width: 480px) {
+  /* A phone keeps the id, the usage and Stop; the command is in the row's title. */
+  .background-task-command {
+    display: none;
+  }
+
+  .background-task-usage {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+  }
+}
+
+/* pi's report of an ended background task (CustomMessageView): its status and output end as printed. */
+.background-task-message {
+  margin: 0;
+  max-height: 360px;
+  overflow: auto;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: calc(12px + var(--chat-font-size-offset, 0px));
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .extension-widget-panels {
   display: flex;
   flex: 0 0 100%;

@@ -10,6 +10,7 @@ import {
   type ModelRuntime,
 } from "@earendil-works/pi-coding-agent";
 import type { AgentSessionLike } from "./pi-types";
+import { listRunningBackgroundTasks } from "./background-tasks";
 import { watchMemoryStatus, type MemoryStatusWatch } from "./observational-memory";
 import {
   subagentNotificationText,
@@ -274,6 +275,16 @@ function installTurnLimiter(
       unsubscribeTools();
     },
   };
+}
+
+/**
+ * The child's background tasks that still run, read live from its wrapper: a parent inspecting it
+ * sees a server or a runaway command it left behind, and what that costs, even after its run ended.
+ */
+async function withBackgroundTasks(run: SubagentRunInfo, wrapper: HostSession | undefined): Promise<SubagentRunInfo> {
+  if (!wrapper?.isAlive()) return run;
+  const backgroundTasks = await listRunningBackgroundTasks(wrapper.inner.backgroundTasks);
+  return backgroundTasks.length > 0 ? { ...run, backgroundTasks } : run;
 }
 
 /**
@@ -1140,16 +1151,19 @@ export function createSubagentController(
 
   async function get(sessionId: string): Promise<SubagentRunInfo | null> {
     const stored = getSubagentRuns().get(sessionId);
-    if (stored) return stored.activeTools ? { ...stored.run, activeTools: [...stored.activeTools.values()] } : stored.run;
     const wrapper = dependencies.getSession(sessionId);
+    if (stored) {
+      const run = stored.activeTools ? { ...stored.run, activeTools: [...stored.activeTools.values()] } : stored.run;
+      return withBackgroundTasks(run, wrapper);
+    }
     if (wrapper?.isAlive()) {
       const run = readSubagentRun(
         wrapper.inner.sessionManager.getEntries() as unknown as SessionEntry[],
         sessionId,
         wrapper.sessionFile,
       );
-      if (run && wrapper.isRunning()) return { ...run, status: "running" };
-      if (run) return settleOrphanedRun(run);
+      if (run && wrapper.isRunning()) return withBackgroundTasks({ ...run, status: "running" }, wrapper);
+      if (run) return withBackgroundTasks(settleOrphanedRun(run), wrapper);
     }
     const sessionPath = await dependencies.resolveSessionPath(sessionId);
     if (!sessionPath) return null;

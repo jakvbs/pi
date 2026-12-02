@@ -1,5 +1,6 @@
 import type {
   AgentSessionEvent,
+  BackgroundTaskManager,
   BashOperations,
   ScopedModel,
   SessionManager,
@@ -229,6 +230,8 @@ export interface AgentSessionLike {
   recordBashResult?(command: string, result: BashResultLike, options?: { excludeFromContext?: boolean }): void;
   abortBash(): void;
   readonly isBashRunning: boolean;
+  /** Commands the shell tools moved to the background; optional because test sessions leave it out. */
+  readonly backgroundTasks?: BackgroundTaskManager;
   /** An auto-retry waiting out its backoff; optional because test sessions leave it out. */
   readonly isRetrying?: boolean;
   setModel(model: ModelLike): Promise<void>;

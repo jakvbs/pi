@@ -22,6 +22,8 @@ import { applyPatchPreviewToFiles, applyPatchResultHasFailures, extractApplyPatc
 import { isApplyPatchToolName, isEditToolName, isWriteToolName } from "@/lib/tool-names";
 import { useBlockExpansion } from "@/hooks/useBlockExpansion";
 import { customMessageBlockType, toolCallBlockType } from "@/lib/collapse-policy";
+import { BACKGROUND_TASK_MESSAGE_TYPE, backgroundTaskMessageSummary, type BackgroundTaskMessageSummary } from "@/lib/normalize";
+import type { Translate } from "@/lib/i18n/types";
 import { TurnWrittenFiles } from "./TurnWrittenFiles";
 import type { WrittenFile } from "@/lib/turn-written-files";
 import type { FileLinkTarget } from "@/lib/file-links";
@@ -1997,6 +1999,11 @@ function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessag
   const detailsText = hasDetails ? safeJson(message.details) : "";
   const title = formatCustomType(message.customType);
   const time = formatTime(message.timestamp);
+  // pi's report of a command that ended in the background: its text is a status and the output's
+  // end, laid out for a terminal, never Markdown (a `#` line or `*` in the output stays as printed).
+  const backgroundTask = message.customType === BACKGROUND_TASK_MESSAGE_TYPE;
+  const backgroundTaskSummary = backgroundTask ? backgroundTaskMessageSummary(message.details) : null;
+  const preview = backgroundTaskSummary ? backgroundTaskPreview(backgroundTaskSummary, t) : text.slice(0, 300).replace(/\s+/g, " ").trim();
 
   const copyContent = () => {
     // A refused copy is silent: no "Copied", and the rejection is handled
@@ -2052,9 +2059,9 @@ function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessag
             <span style={{ color: "var(--text-muted)", fontFamily: "var(--font-mono)", fontSize: 11, fontWeight: 650, flexShrink: 0 }}>
               {title}
             </span>
-            {!contentExpanded && text && (
+            {!contentExpanded && preview && (
               <span style={{ color: "var(--text-dim)", fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>
-                {text.slice(0, 300).replace(/\s+/g, " ").trim()}
+                {preview}
               </span>
             )}
             {time && <span style={{ marginLeft: "auto", color: "var(--text-dim)", fontSize: 10, flexShrink: 0 }}>{time}</span>}
@@ -2085,7 +2092,11 @@ function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessag
                   })}
                 </div>
               )}
-              {text ? <MarkdownBody className="markdown-custom-message" keepTextLayout cwd={cwd} onOpenFile={onOpenFile}>{text}</MarkdownBody> : <span style={{ color: "var(--text-dim)", fontSize: 12 }}>{t("i18n.noMessage")}</span>}
+              {!text
+                ? <span style={{ color: "var(--text-dim)", fontSize: 12 }}>{t("i18n.noMessage")}</span>
+                : backgroundTask
+                  ? <pre className="background-task-message">{text}</pre>
+                  : <MarkdownBody className="markdown-custom-message" keepTextLayout cwd={cwd} onOpenFile={onOpenFile}>{text}</MarkdownBody>}
             </div>
 
             <div
@@ -2255,6 +2266,17 @@ function ToolFieldRows({ fields }: { fields: ToolField[] }) {
 
 function formatCustomType(type: string): string {
   return type || "extension";
+}
+
+/** `bg-1 · failed · exit 1 · 12s · npm test`: the ended task at a glance, collapsed or not. */
+function backgroundTaskPreview(task: BackgroundTaskMessageSummary, t: Translate): string {
+  return [
+    task.id,
+    task.status,
+    task.exitCode !== null && t("backgroundTasks.exitCode", { code: task.exitCode }),
+    task.wallTimeSeconds !== null && formatTurnDuration(task.wallTimeSeconds * 1000),
+    task.command.replace(/\s+/g, " ").trim(),
+  ].filter(Boolean).join(" · ");
 }
 
 

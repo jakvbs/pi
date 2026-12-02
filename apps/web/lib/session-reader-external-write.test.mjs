@@ -111,6 +111,18 @@ test("evictIfDiskAhead leaves a running wrapper alone", (t) => {
   assert.equal(wrapper.isAlive(), true);
 });
 
+test("evictIfDiskAhead leaves a wrapper with a running background task alone: disposal would kill it", (t) => {
+  const file = fixture(t);
+  appendFileSync(
+    file,
+    `${JSON.stringify(entry("bbbb2222", "written by the other process"))}\n`,
+  );
+  const wrapper = makeIdleWrapper(file, ["aaaa1111"], { backgroundTasks: { hasRunning: () => true } });
+  t.after(() => wrapper.destroy());
+  assert.equal(wrapper.evictIfDiskAhead(), false);
+  assert.equal(wrapper.isAlive(), true);
+});
+
 test("a manager writing its own entries is never flagged as stale", (t) => {
   // The eviction must not fire on pi-web's own appends, or every read would
   // destroy a healthy wrapper in a loop.

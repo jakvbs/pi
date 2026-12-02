@@ -1,6 +1,8 @@
 import { AGENT_EVENT_HEARTBEAT_MS } from "./agent-event-wire";
 import { countAgentEventStreams, listAgentEventStreams } from "./agent-event-stream";
+import { listRunningBackgroundTasks } from "./background-tasks";
 import type {
+  DebugBackgroundTask,
   DebugEventStream,
   DebugParentNotification,
   DebugServerGlobal,
@@ -58,6 +60,7 @@ function buildDetail(
   entry: RpcSessionDebugEntry | undefined,
   starting: readonly string[],
   streams: readonly (DebugEventStream & { sessionId: string })[],
+  backgroundTasks: readonly DebugBackgroundTask[],
 ): DebugSessionDetail {
   const subagents = read<{ runs: DebugSubagentRun[]; notifications: DebugParentNotification[] }>(
     () => subagentDebugSnapshot(sessionId),
@@ -75,6 +78,7 @@ function buildDetail(
       null,
     ),
     eventStreams: streams.filter((stream) => stream.sessionId === sessionId).map(toEventStream),
+    backgroundTasks: [...backgroundTasks],
     subagents: {
       active: read(() => hasUnsettledSubagentRun(sessionId), false),
       runs: subagents.runs,
@@ -89,7 +93,11 @@ function buildDetail(
  * opens no stream, moves no idle timer and never calls `send()`.
  * `sessions` holds every id with a wrapper or an event stream.
  */
-export function buildDebugSnapshot(sessionId: string | null, now = Date.now()): DebugSnapshotResponse {
+export function buildDebugSnapshot(
+  sessionId: string | null,
+  now = Date.now(),
+  backgroundTasks: readonly DebugBackgroundTask[] = [],
+): DebugSnapshotResponse {
   const wrappers = read(() => getRpcSessionDebugSnapshots(), []);
   const starting = read(() => getRpcStartingSessionIds(), []);
   // Registered, not asked: a summary runs no extension code.
@@ -170,6 +178,29 @@ export function buildDebugSnapshot(sessionId: string | null, now = Date.now()): 
     sessions,
     session: sessionId === null
       ? null
-      : buildDetail(sessionId, wrapperById.get(sessionId), starting, streams),
+      : buildDetail(sessionId, wrapperById.get(sessionId), starting, streams, backgroundTasks),
   };
+}
+
+/**
+ * The selected session's running background tasks for `buildDebugSnapshot()`: asynchronous, since
+ * each sample runs `ps`. A read like the rest: no wrapper started, no idle timer moved. Empty when
+ * the session has no live wrapper or the read fails.
+ */
+export async function readDebugBackgroundTasks(sessionId: string): Promise<DebugBackgroundTask[]> {
+  try {
+    // The map itself, as the snapshot reads it: getRpcSession() would install process handlers.
+    const wrapper = globalThis.__piSessions?.get(sessionId);
+    if (!wrapper?.isAlive()) return [];
+    const tasks = await listRunningBackgroundTasks(wrapper.inner.backgroundTasks);
+    return tasks.map(({ id, startedAt, metrics }) => ({
+      id,
+      startedAt,
+      processCount: metrics?.processCount ?? null,
+      cpuPercent: metrics?.cpuPercent ?? null,
+      rssBytes: metrics?.rssBytes ?? null,
+    }));
+  } catch {
+    return [];
+  }
 }

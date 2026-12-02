@@ -546,6 +546,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [webCardFallbacks, setWebCardFallbacks] = useState<ReadonlySet<string>>(() => new Set());
   // Bumped when the event stream (re)connects: the session's runtime, and so its cards, may be new.
   const [webCardsRevision, setWebCardsRevision] = useState(0);
+  // Moves when a background task starts or ends and on each `connected` (a reconnect may have
+  // missed those, or found a new runtime): the background tasks bar reads the list again.
+  const [backgroundTasksRevision, setBackgroundTasksRevision] = useState(0);
   const [extensionStatuses, setExtensionStatuses] = useState<ExtensionStatusItem[]>([]);
   const [extensionWidgets, setExtensionWidgets] = useState<ExtensionWidgetItem[]>([]);
   const [queuedMessages, setQueuedMessages] = useState<QueuedMessages>({ steering: [], followUp: [] });
@@ -1962,6 +1965,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       case "connected": {
         dispatch({ type: "end" });
         setWebCardsRevision((revision) => revision + 1);
+        setBackgroundTasksRevision((revision) => revision + 1);
         if (Array.isArray(event.pendingExtensionUiIds)) {
           // The server replays what it still holds right after this event.
           const pending = new Set(event.pendingExtensionUiIds as string[]);
@@ -2309,6 +2313,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         ));
         break;
       }
+      case "background_task":
+        setBackgroundTasksRevision((revision) => revision + 1);
+        break;
       case "editor_paste":
         if (typeof event.text === "string") opts.chatInputRef?.current?.pasteText(stripAnsi(event.text));
         break;
@@ -3723,6 +3730,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     slashCommands, slashCommandsLoading, queuedMessages,
     notices: noticeState.visible, extensionDialog, waitingExtensionDialogCount, extensionCustomUi, waitingExtensionCustomUiCount, extensionStatuses, extensionWidgets, respondToExtensionUi, sendExtensionCustomInput,
     webCardWaits, webCardsRevision, answerWebCard, fallBackWebCard,
+    backgroundTasksRevision,
     isAutoModelSelection: isNew && newSessionModel === null,
     isAutoThinkingSelection: isNew && newSessionThinkingLevel === null,
     defaultModel: newSessionDefaultModel,

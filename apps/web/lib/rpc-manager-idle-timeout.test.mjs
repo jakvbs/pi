@@ -277,3 +277,61 @@ test("renewIdleTimer() keeps idle reaping disabled under PI_WEB_IDLE_TIMEOUT_MS=
     assert.equal(wrapper.isAlive(), true);
   });
 });
+
+/** The SDK's manager as the wrapper reads it: whether a task runs, and its started/finished events. */
+function fakeBackgroundTasks() {
+  const listeners = new Set();
+  return {
+    running: true,
+    hasRunning() { return this.running; },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    emit(event) { for (const listener of listeners) listener(event); },
+    listenerCount: () => listeners.size,
+  };
+}
+
+test("idle cleanup keeps a session whose background task still runs: disposing it would kill the command", async (t) => {
+  await withIdleTimeoutEnv("60000", async (AgentSessionWrapper) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const inner = makeIdleInner();
+    inner.backgroundTasks = fakeBackgroundTasks();
+    const wrapper = new AgentSessionWrapper(inner);
+    t.after(() => wrapper.destroy());
+    wrapper.start();
+
+    t.mock.timers.tick(60_000);
+    await nextTurn();
+    assert.equal(wrapper.isAlive(), true);
+    assert.equal(wrapper.isRunning(), false, "a background task is no run: prompts and commands still go");
+
+    inner.backgroundTasks.running = false;
+    t.mock.timers.tick(60_000);
+    await nextTurn();
+    assert.equal(wrapper.isAlive(), false);
+  });
+});
+
+test("a background task's start and end reach the session's event streams until the wrapper closes", async (t) => {
+  await withIdleTimeoutEnv("60000", async (AgentSessionWrapper) => {
+    const inner = makeIdleInner();
+    inner.backgroundTasks = fakeBackgroundTasks();
+    const wrapper = new AgentSessionWrapper(inner);
+    t.after(() => wrapper.destroy());
+    wrapper.start();
+    const events = [];
+    wrapper.onEvent((event) => events.push(event));
+
+    inner.backgroundTasks.emit({ kind: "started", task: { id: "bg-1", status: "running", outputTail: "secret output" } });
+    inner.backgroundTasks.emit({ kind: "finished", cause: "exited", task: { id: "bg-1", status: "completed", outputTail: "" } });
+    assert.deepEqual(events, [
+      { type: "background_task", kind: "started", taskId: "bg-1", status: "running" },
+      { type: "background_task", kind: "finished", taskId: "bg-1", status: "completed" },
+    ]);
+
+    wrapper.destroy();
+    assert.equal(inner.backgroundTasks.listenerCount(), 0);
+  });
+});

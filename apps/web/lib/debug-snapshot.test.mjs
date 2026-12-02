@@ -247,6 +247,7 @@ test("a session the server holds nothing for gets an empty detail", async (t) =>
     starting: false,
     providers: [],
     eventStreams: [],
+    backgroundTasks: [],
     subagents: { active: false, runs: [], notifications: [] },
   });
   assert.ok(!snapshot.sessions.some((summary) => summary.sessionId === "debug-unknown"));

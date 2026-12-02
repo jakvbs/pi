@@ -11,6 +11,7 @@ import { getProjectTrustStatus } from "./project-trust";
 import { readSubagentRoles, type SubagentRoles } from "./subagent-roles";
 import { disabledBuiltInSubagents } from "./subagent-settings";
 import { PRESET_READ_ONLY } from "./tool-presets";
+import type { BackgroundTaskView } from "./background-tasks";
 import type { SessionEntry, SubagentSessionStatus } from "./types";
 import type { WorktreeLeftover } from "./worktree";
 import { isThinkingLevel } from "./thinking-levels";
@@ -160,6 +161,12 @@ export interface SubagentRunInfo {
    * `get()` sets it, from the live run map; absent means unknown (no live run). Not persisted.
    */
   activeTools?: SubagentActiveTool[];
+  /**
+   * Commands the child's shell tools moved to the background that still run, with their process
+   * trees' resource use, also after its run ended: they outlive the run until the child's session
+   * closes. Only `get()` sets it, from a live wrapper; absent when none run. Not persisted.
+   */
+  backgroundTasks?: BackgroundTaskView[];
 }
 
 const DEFAULT_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
@@ -759,7 +766,11 @@ export function withSubagentExtensionTools(
   ])];
 }
 
-/** Every tool the SDK builds in (its `allToolNames`, which the package does not export). */
+/**
+ * Every tool the SDK builds in (its `allToolNames`, which the package does not export). pi's
+ * `background_task` is not one of them: the SDK admits it with `bash` or `powershell`, active once a
+ * command moves to the background.
+ */
 export const SDK_BUILTIN_TOOLS: readonly string[] = ["read", "bash", "powershell", "edit", "write", "grep", "find", "ls"];
 
 /**

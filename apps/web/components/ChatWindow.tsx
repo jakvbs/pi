@@ -24,6 +24,7 @@ import { DirectoryPicker } from "./DirectoryPicker";
 import { ChatMinimap, useMessageRefs } from "./ChatMinimap";
 import { QuoteSelectionPopover } from "./QuoteSelectionPopover";
 import { ExtensionStatusBar } from "./ExtensionStatusBar";
+import { BackgroundTasksBar } from "./BackgroundTasksBar";
 import { AnsiText } from "./AnsiText";
 import { TerminalExtraKeys, useTerminalExtraKeysVisible, useTerminalModifiers } from "./TerminalExtraKeys";
 import { useI18n } from "@/hooks/useI18n";
@@ -309,6 +310,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     slashCommands, slashCommandsLoading, queuedMessages,
     notices, extensionDialog, waitingExtensionDialogCount, extensionCustomUi, waitingExtensionCustomUiCount, extensionStatuses, extensionWidgets, respondToExtensionUi, sendExtensionCustomInput, setNoticePaused, addNotice,
     webCardWaits, webCardsRevision, answerWebCard, fallBackWebCard,
+    backgroundTasksRevision,
     isAutoModelSelection,
     isAutoThinkingSelection,
     defaultModel,
@@ -368,6 +370,10 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     if (error) setForkPickerError(error);
     else setForkPickerOpen(false);
   }, [forkIntoCwd]);
+
+  const reportBackgroundTaskStopFailure = useCallback((message: string) => {
+    addNotice({ type: "error", message });
+  }, [addNotice]);
 
   // The composer's Side chat button: its draft goes back on a refusal, as a failed send's does.
   const askInSideChat = useCallback(async (message: string) => {
@@ -1434,6 +1440,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
           onCommand={handleSend}
           commandsDisabled={sessionBusy}
         />
+        <BackgroundTasksBar sessionId={session?.id} revision={backgroundTasksRevision} onStopFailed={reportBackgroundTaskStopFailure} />
       </div>
       {isEmptyNew && <div className="min-h-0 flex-1" />}
       {forkPickerOpen && (
