@@ -37,6 +37,7 @@ export const workspaceSourcePaths = {
 } as const;
 
 export default defineConfig({
+	test: { globalSetup: fileURLToPath(new URL("./scripts/test-home.mjs", import.meta.url)) },
 	resolve: {
 		alias: [
 			{ find: /^@earendil-works\/chord$/, replacement: workspaceSourcePaths.chordIndex },
