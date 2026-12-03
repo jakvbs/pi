@@ -98,6 +98,41 @@ describe("BackgroundTaskManager", () => {
 		expect(await manager.stop("bg-99")).toBeUndefined();
 	});
 
+	it("ends a task the user stopped with cause user_stopped, and keeps the first stopper's cause", async () => {
+		const manager = new BackgroundTaskManager();
+		const events = collect(manager);
+		let complete: (completion: BackgroundTaskCompletion) => void = () => {};
+		const completion = new Promise<BackgroundTaskCompletion>((resolve) => {
+			complete = resolve;
+		});
+		let aborts = 0;
+		// The abort settles the command only later, so both stop() calls overlap.
+		const handle = manager.register({
+			command: "npm run dev",
+			cwd: "/project",
+			startedAt: Date.now(),
+			lastOutputAt: Date.now(),
+			output: new OutputAccumulator({ tempFilePrefix: "pi-bg-test" }),
+			abort: () => {
+				aborts++;
+				setTimeout(() => complete({ kind: "aborted" }), 20);
+			},
+			completion,
+		});
+
+		const [byUser, byAgent] = await Promise.all([
+			manager.stop(handle.id, { by: "user" }),
+			manager.stop(handle.id, { by: "agent" }),
+		]);
+
+		expect(aborts).toBe(1);
+		expect(byUser).toMatchObject({ status: "killed", exitCode: null });
+		expect(byAgent).toEqual(byUser);
+		expect(
+			events.filter((event) => event.kind === "finished").map((event) => event.kind === "finished" && event.cause),
+		).toEqual(["user_stopped"]);
+	});
+
 	it("ignores output after the task ended", async () => {
 		const manager = new BackgroundTaskManager();
 		const { handle, complete } = registerFake(manager, "a\n");

@@ -584,7 +584,8 @@ export class AgentSession {
 
 	/**
 	 * Activate `background_task` when a command first moves to the background, and wake the agent when
-	 * one exits by itself, so it never has to poll for it.
+	 * one exits by itself, so it never has to poll for it. A task the user stopped is recorded for the agent's
+	 * next turn without starting one; the agent's own stops and the session's disposal add nothing.
 	 */
 	private _handleBackgroundTaskEvent = (event: BackgroundTaskEvent): void => {
 		if (event.kind === "started") {
@@ -594,17 +595,36 @@ export class AgentSession {
 			}
 			return;
 		}
-		if (event.cause !== "exited") return;
-		const message = {
-			customType: BACKGROUND_TASK_TOOL_NAME,
-			content: `Background task ${event.task.id} ended.\n\n${formatBackgroundTask(event.task)}`,
-			display: true,
-			details: event.task,
-		};
-		this.sendCustomMessage(message, { triggerTurn: true, deliverAs: "followUp" }).catch(() => {
-			// The run could not start, for example without a model: keep the report in the session.
-			this.sendCustomMessage(message).catch(() => {});
-		});
+		switch (event.cause) {
+			case "exited": {
+				const message = {
+					customType: BACKGROUND_TASK_TOOL_NAME,
+					content: `Background task ${event.task.id} ended.\n\n${formatBackgroundTask(event.task)}`,
+					display: true,
+					details: event.task,
+				};
+				this.sendCustomMessage(message, { triggerTurn: true, deliverAs: "followUp" }).catch(() => {
+					// The run could not start, for example without a model: keep the report in the session.
+					this.sendCustomMessage(message).catch(() => {});
+				});
+				return;
+			}
+			case "user_stopped":
+				// Appended at once while idle, or at the end of the current turn while streaming.
+				this.sendCustomMessage(
+					{
+						customType: BACKGROUND_TASK_TOOL_NAME,
+						content: `Background task ${event.task.id} was stopped by the user.\n\n${formatBackgroundTask(event.task)}`,
+						display: true,
+						details: event.task,
+					},
+					{ triggerTurn: false },
+				).catch(() => {});
+				return;
+			case "stopped":
+			case "disposed":
+				return;
+		}
 	};
 
 	private async _getRequiredRequestAuth(

@@ -22,7 +22,8 @@ export async function GET(
   return NextResponse.json(body, { headers: NO_STORE });
 }
 
-// DELETE /api/agent/[id]/background-tasks?taskId=bg-1 - Stop a task: pi kills its process tree.
+// DELETE /api/agent/[id]/background-tasks?taskId=bg-1 - Stop a task: pi kills its process tree and
+// records in the session that the user stopped it, without starting a turn.
 // Answers the task's final snapshot once it ended (at most a few seconds).
 export async function DELETE(
   req: Request,
@@ -34,7 +35,7 @@ export async function DELETE(
     return NextResponse.json({ error: "taskId required" }, { status: 400, headers: NO_STORE });
   }
   const manager = getLiveRpcSession(id)?.inner.backgroundTasks;
-  const task = manager ? await manager.stop(taskId) : undefined;
+  const task = manager ? await manager.stop(taskId, { by: "user" }) : undefined;
   if (!task) return NextResponse.json({ error: "No such background task" }, { status: 404, headers: NO_STORE });
   return NextResponse.json({ task }, { headers: NO_STORE });
 }

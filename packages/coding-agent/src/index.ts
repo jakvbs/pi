@@ -32,6 +32,7 @@ export {
 	type BackgroundTaskRegistration,
 	type BackgroundTaskSnapshot,
 	type BackgroundTaskStatus,
+	type BackgroundTaskStopper,
 	formatBackgroundTask,
 } from "./core/background-tasks.ts";
 export type { CacheWarmingDecision, CacheWarmingStatus } from "./core/cache-warmer.ts";

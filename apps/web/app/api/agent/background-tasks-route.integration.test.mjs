@@ -35,8 +35,10 @@ test("a Pi Web session's bash backgrounds into the session; the route lists and 
   const id = started.realSessionId;
   await session.waitUntilReady();
   const events = [];
+  const customMessageEnds = [];
   session.onEvent((event) => {
     if (event.type === "background_task") events.push(event);
+    if (event.type === "message_end" && event.message.role === "custom") customMessageEnds.push(event.message);
   });
 
   const context = { params: Promise.resolve({ id }) };
@@ -89,6 +91,19 @@ test("a Pi Web session's bash backgrounds into the session; the route lists and 
     events.map(({ kind, taskId, status }) => ({ kind, taskId, status })),
     [{ kind: "started", taskId: "bg-1", status: "running" }, { kind: "finished", taskId: "bg-1", status: "killed" }],
   );
+
+  // The user's Stop is recorded in the transcript for the agent's next turn, and starts none.
+  const reports = session.inner.sessionManager
+    .getEntries()
+    .filter((entry) => entry.type === "custom_message" && entry.customType === "background_task");
+  assert.equal(reports.length, 1);
+  assert.match(reports[0].content, /^Background task bg-1 was stopped by the user\.\n\nbg-1: killed after /);
+  assert.equal(reports[0].display, true);
+  assert.equal(reports[0].details.id, "bg-1");
+  assert.equal(reports[0].details.status, "killed");
+  assert.deepEqual(customMessageEnds.map((message) => message.customType), ["background_task"], "the stream shows it");
+  assert.equal(session.isRunning(), false);
+  assert.equal(session.inner.isStreaming, false);
 
   // An id the server holds nothing for: no tasks, and no wrapper started for it.
   const unknown = "00000000-0000-4000-8000-000000000000";

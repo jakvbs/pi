@@ -37,8 +37,14 @@ export type BackgroundTaskCompletion =
 	| { kind: "aborted" }
 	| { kind: "error"; message: string };
 
-/** `exited`: the task ended by itself or at its time limit; `stopped`: through {@link BackgroundTaskManager.stop}. */
-export type BackgroundTaskEndCause = "exited" | "stopped" | "disposed";
+/** Who asked {@link BackgroundTaskManager.stop} to end a task: the agent (its `background_task` tool) or the user (a host's Stop). */
+export type BackgroundTaskStopper = "agent" | "user";
+
+/**
+ * `exited`: the task ended by itself or at its time limit; `stopped`: through {@link BackgroundTaskManager.stop}
+ * by the agent; `user_stopped`: through it by the user; `disposed`: the session closed.
+ */
+export type BackgroundTaskEndCause = "exited" | "stopped" | "user_stopped" | "disposed";
 
 export type BackgroundTaskEvent =
 	| { kind: "started"; task: BackgroundTaskSnapshot }
@@ -86,7 +92,8 @@ interface TaskRecord {
 	output: OutputAccumulator;
 	abort: () => void;
 	status: BackgroundTaskStatus;
-	stopRequested: boolean;
+	/** Set by the first `stop()` call; later calls wait for the same end. */
+	stoppedBy: BackgroundTaskStopper | undefined;
 	exitCode?: number | null;
 	wallTimeSeconds?: number;
 	note?: string;
@@ -123,7 +130,7 @@ export class BackgroundTaskManager {
 			output: registration.output,
 			abort: registration.abort,
 			status: "running",
-			stopRequested: false,
+			stoppedBy: undefined,
 			outputTail: "",
 			ended,
 			resolveEnded,
@@ -174,12 +181,16 @@ export class BackgroundTaskManager {
 		return false;
 	}
 
-	/** Kill a running task's process tree and return its final snapshot. Ended tasks are returned as they are. */
-	async stop(id: string): Promise<BackgroundTaskSnapshot | undefined> {
+	/**
+	 * Kill a running task's process tree and return its final snapshot. Ended tasks are returned as they are.
+	 * `by` (default `agent`) sets the `finished` event's cause: `stopped` or `user_stopped`. A call while
+	 * an earlier one is still stopping the task waits for that end and keeps its cause.
+	 */
+	async stop(id: string, options?: { by?: BackgroundTaskStopper }): Promise<BackgroundTaskSnapshot | undefined> {
 		const record = this.tasks.get(id);
 		if (!record) return undefined;
-		if (record.status === "running" && !record.stopRequested) {
-			record.stopRequested = true;
+		if (record.status === "running" && record.stoppedBy === undefined) {
+			record.stoppedBy = options?.by ?? "agent";
 			this.kill(record);
 			let settleTimer: NodeJS.Timeout | undefined;
 			const settled = await Promise.race([
@@ -189,7 +200,7 @@ export class BackgroundTaskManager {
 				}),
 			]);
 			clearTimeout(settleTimer);
-			if (!settled) await this.finalize(record, { status: "killed", exitCode: null }, "stopped");
+			if (!settled) await this.finalize(record, { status: "killed", exitCode: null }, endCause(record));
 		}
 		await record.ended;
 		return this.snapshotOf(record);
@@ -223,13 +234,14 @@ export class BackgroundTaskManager {
 
 	private handleCompletion(record: TaskRecord, completion: BackgroundTaskCompletion): void {
 		if (record.status !== "running") return;
-		const cause: BackgroundTaskEndCause = record.stopRequested ? "stopped" : "exited";
+		const cause = endCause(record);
 		switch (completion.kind) {
 			case "exited":
 				void this.finalize(
 					record,
 					{
-						status: record.stopRequested ? "killed" : completion.exitCode === 0 ? "completed" : "failed",
+						status:
+							record.stoppedBy !== undefined ? "killed" : completion.exitCode === 0 ? "completed" : "failed",
 						exitCode: completion.exitCode,
 					},
 					cause,
@@ -322,6 +334,17 @@ export class BackgroundTaskManager {
 				// One listener's failure must not keep the event from the others.
 			}
 		}
+	}
+}
+
+function endCause(record: TaskRecord): BackgroundTaskEndCause {
+	switch (record.stoppedBy) {
+		case undefined:
+			return "exited";
+		case "agent":
+			return "stopped";
+		case "user":
+			return "user_stopped";
 	}
 }
 

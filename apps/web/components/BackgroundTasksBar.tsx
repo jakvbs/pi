@@ -38,9 +38,9 @@ export function BackgroundTasksBar({ sessionId, revision, onStopFailed }: Props)
   return (
     <div className="background-tasks-bar" role="region" aria-label={t("backgroundTasks.label")}>
       {tasks.map((task) => (
-        <div key={task.id} className="background-task-row">
+        <div key={task.id} className="background-task-row" title={task.command}>
           <span className="background-task-id">{task.id}</span>
-          <span className="background-task-command" title={task.command}>{task.command}</span>
+          <span className="background-task-command">{task.command}</span>
           <span className="background-task-usage">
             <TaskElapsed startedAt={task.startedAt} clockOffsetMs={clockOffsetMs} />
             {task.metrics && <span>{metricsText(task.metrics, t)}</span>}

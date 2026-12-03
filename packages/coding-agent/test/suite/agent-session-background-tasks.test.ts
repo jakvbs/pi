@@ -57,6 +57,59 @@ describe.skipIf(process.platform === "win32")("AgentSession background tasks", (
 		expect(getAssistantTexts(harness)).toEqual(["", "waiting for the build", "build finished"]);
 	});
 
+	it("records a task the user stopped without starting a turn, and adds nothing for the agent's own stop", async () => {
+		const harness = await createHarness();
+		harnesses.push(harness);
+		harness.setResponses([
+			fauxAssistantMessage(
+				[
+					fauxToolCall("bash", { command: "sleep 30", background: true }),
+					fauxToolCall("bash", { command: "sleep 30", background: true }),
+				],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("both started"),
+		]);
+		await harness.session.prompt("start two servers");
+		expect(harness.session.isStreaming).toBe(false);
+		// A turn the stop started would consume this.
+		harness.faux.appendResponses([fauxAssistantMessage("unsolicited")]);
+		const reports = () =>
+			harness.session.messages.filter(
+				(message): message is CustomMessage =>
+					message.role === "custom" && message.customType === "background_task",
+			);
+		const events: string[] = [];
+		harness.session.subscribe((event) => {
+			if (event.type === "message_end" && event.message.role === "custom") events.push(event.type);
+			if (event.type === "agent_start") events.push(event.type);
+		});
+
+		const agentStopped = await harness.session.backgroundTasks.stop("bg-1");
+		expect(agentStopped).toMatchObject({ status: "killed" });
+		expect(reports()).toEqual([]);
+
+		const userStopped = await harness.session.backgroundTasks.stop("bg-2", { by: "user" });
+		expect(userStopped).toMatchObject({ status: "killed" });
+		const [report] = reports();
+		expect(reports()).toHaveLength(1);
+		expect(report?.display).toBe(true);
+		expect(report?.details).toEqual(userStopped);
+		expect(report?.content).toMatch(/^Background task bg-2 was stopped by the user\.\n\nbg-2: killed after /);
+		expect(report?.content).toContain("Command: sleep 30");
+		expect(events).toEqual(["message_end"]);
+		const persisted = harness.sessionManager
+			.getEntries()
+			.filter((entry) => entry.type === "custom_message" && entry.customType === "background_task");
+		expect(persisted).toHaveLength(1);
+
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(harness.session.isStreaming).toBe(false);
+		expect(harness.faux.getPendingResponseCount()).toBe(1);
+		expect(getAssistantTexts(harness)).toEqual(["", "both started"]);
+		expect(harness.session.messages.at(-1)).toBe(report);
+	});
+
 	it("registers background_task inactive, and only with a shell tool", async () => {
 		const toolNames = async (options: { allowedToolNames?: string[]; excludedToolNames?: string[] }) => {
 			const harness = await createHarness(options);
